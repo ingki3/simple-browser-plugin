@@ -187,7 +187,8 @@ chrome.runtime.onConnect.addListener((port) => {
         agent?.cancelTool(msg.callId);
         return;
       case "abort_stream":
-        agent?.abort();
+        // 패널의 멈춤: 멈춘 뒤 끝난 카카오 보내기의 결과 줄(이미 간 조각 수)은 패널에 남긴다(#336).
+        agent?.stopByUser();
         return;
       case "reset_conversation":
         agent?.abort();

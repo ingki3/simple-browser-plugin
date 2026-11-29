@@ -479,6 +479,12 @@ test("동의 내역·사용자 정보 판정: 동의함·안 함·응답 이상(
   assert.equal(scopeAgreement({ scopes: [{ id: "profile_nickname", agreed: true }] }, "talk_message"), "not_agreed");
   assert.equal(scopeAgreement(null, "talk_message"), "invalid");
   assert.equal(scopeAgreement({ msg: "internal error" }, "talk_message"), "invalid");
+  // #336: 그 항목에 agreed가 빠졌거나 참·거짓이 아니면 동의 여부를 알 수 없다(미동의로 안내하지 않고, 동의로 보지도 않는다).
+  assert.equal(scopeAgreement({ scopes: [{ id: "talk_message" }] }, "talk_message"), "invalid");
+  assert.equal(scopeAgreement({ scopes: [{ id: "talk_message", agreed: "true" }] }, "talk_message"), "invalid");
+  assert.equal(scopeAgreement({ scopes: [{ id: "talk_message", agreed: null }] }, "talk_message"), "invalid");
+  assert.equal(scopeAgreement({ scopes: [{ id: "profile_nickname" }, { id: "talk_message", agreed: false }] }, "talk_message"), "not_agreed");
+  assert.equal(scopeAgreement({ scopes: [{ id: "talk_message" }, { id: "talk_message", agreed: true }] }, "talk_message"), "agreed");
   assert.equal(kakaoUserOk({ id: 1234567890, kakao_account: {} }), true);
   assert.equal(kakaoUserOk({ id: "1" }), false);
   assert.equal(kakaoUserOk(null), false);

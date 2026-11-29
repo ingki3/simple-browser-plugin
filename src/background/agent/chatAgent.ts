@@ -170,6 +170,8 @@ export class ChatAgent {
   // 턴마다 증가. 중단되거나 새 턴에 밀린 루프는 자기 번호가 현재 값과 달라지므로
   // 늦게 끝난 도구 결과를 대화 기록에 쓰지 않고 빠진다.
   private currentTurn = 0;
+  // 패널에서 멈춘 턴(stopByUser, #336). abort가 지운다.
+  private stoppedTurn: number | null = null;
   // 토큰 사용량(#126): 턴마다의 합계(턴 번호 → 합계, 그 턴이 끝날 때 남기고 지움)와 대화 누계. 누계는 기록을 비울 때 새 객체로
   // 바꾼다 — 끝나지 않은 옛 턴은 시작할 때 붙잡은 옛 누계에 더한다.
   private turnUsage = new Map<number, { total: UsageTotal; conversation: UsageTotal | null; start: number }>();
@@ -330,7 +332,16 @@ export class ChatAgent {
     return this.inputSession.canceledByUser;
   }
 
+  // 패널의 멈춤 버튼(abort_stream). 멈춘 턴을 기억해 두고, 그 턴의 카카오 보내기가 멈춘 뒤에 끝나면 결과 줄(이미 간 조각 수)만
+  // 패널에 남긴다(#336, reportAfterStop). 다른 중단(새 대화·연결 끊김·작업 전환)은 abort가 이 표시를 지워 다른 대화에 줄이 붙지 않게 한다.
+  stopByUser(): void {
+    const turn = this.currentTurn;
+    this.abort();
+    this.stoppedTurn = turn;
+  }
+
   abort(): void {
+    this.stoppedTurn = null;
     this.currentTurn += 1;
     this.cancelInFlight();
     this.stopTranslations();
@@ -1908,7 +1919,10 @@ export class ChatAgent {
         inputSession: this.inputSession,
         timeoutScale: providerAdapter(this.provider).timeoutScale,
       });
-      if (this.isStale(turn)) return false;
+      if (this.isStale(turn)) {
+        this.reportAfterStop(turn, callId, toolName, result.ok, result.summary);
+        return false;
+      }
       debugLog(
         "tool:result",
         `${toolName} ${result.ok ? "ok" : "fail"} · ${result.summary.slice(0, 140)}`,
@@ -1963,8 +1977,11 @@ export class ChatAgent {
           chrome.tabs.sendMessage(tabId, { kind: "translate_stop", session: translationSession }).catch(() => {});
         }
       }
-      if (this.isStale(turn)) return false;
       const msg = err instanceof Error ? err.message : String(err);
+      if (this.isStale(turn)) {
+        this.reportAfterStop(turn, callId, toolName, false, msg);
+        return false;
+      }
       // 턴 탭 해석(내부 페이지·닫힌 탭) 등 실행 전 단계에서 실패해도 결과 줄을 남긴다(#54).
       logToolFail(toolName, msg);
       failCall(msg, argsKey, grantRan ? `이번 대화 허락으로 실행 · ${msg}` : msg);
@@ -1972,6 +1989,15 @@ export class ChatAgent {
       if (this.activeTool === toolAbort) this.activeTool = null;
     }
     return true;
+  }
+
+  // 패널에서 멈춘 뒤에 끝난 카카오 보내기(#336): 몇 개가 이미 갔는지(또는 다 갔는지·갔는지 모르는지) 사용자가 알 수 있게 결과 줄만
+  // 패널에 보낸다. 턴은 이미 끝났으므로 기록·모델에는 넣지 않는다(다른 늦은 결과와 같다). 문구는 kakaoSendErrorText·실행 요약의 고정 문구다
+  // (보낸 글·응답 원문·토큰 없음). 패널 멈춤이 아닌 중단(새 대화·연결 끊김)이면 stoppedTurn이 지워져 보내지 않는다.
+  private reportAfterStop(turn: number, callId: string, toolName: ToolName, ok: boolean, summary: string): void {
+    if (toolName !== "send_to_kakao" || this.stoppedTurn !== turn) return;
+    debugLog("tool:result_after_stop", `${toolName} ${ok ? "ok" : "fail"}`);
+    this.send({ kind: "tool_result", callId, toolName, ok, summary });
   }
 
   // 같은 호출의 같은 실패 반복(#318): 방금 기록한 호출이 같은 도구·같은 인자로 같은 종류의 실패를 거듭했으면, 이 호출이 남긴
