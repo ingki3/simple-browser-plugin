@@ -21,8 +21,8 @@ const MARK_KEY = "googleDisconnected";
 // - signInEvent: false면 identity.onSignInChanged가 없다(로그인 상태 변화를 볼 수 없는 환경). calls.signInChanged()로 변화를 알린다.
 // - local: chrome.storage.local에 담긴 값(Map, #335 해제 표시). 앞 워커가 남긴 값을 흉내 내려면 미리 넣어 준다.
 //   localGet: 주면 get 대신 부른다(지연·실패). markSetFails·markRemoveFails: 해제 표시 저장·삭제를 실패시킨다.
-// - session: 주면 chrome.storage.session 대역(Map). 없으면 storage.session이 없는 환경이다. sessionSetFails·sessionRemoveFails: 저장·삭제 실패.
-function install({ clientId = FAKE_CLIENT_ID, identity = true, tokenReply = () => FAKE_TOKEN, fetchReply = () => new Response("{}", { status: 200 }), holdRemove = false, signInEvent = true, local = new Map(), localGet, markSetFails = false, markRemoveFails = false, session, sessionSetFails = false, sessionRemoveFails = false } = {}) {
+//   markRemoveHold: 주면 표시 삭제가 그 promise를 기다린다(삭제 도중의 순서를 본다).
+function install({ clientId = FAKE_CLIENT_ID, identity = true, tokenReply = () => FAKE_TOKEN, fetchReply = () => new Response("{}", { status: 200 }), holdRemove = false, signInEvent = true, local = new Map(), localGet, markSetFails = false, markRemoveFails = false, markRemoveHold } = {}) {
   // order: 해제 표시 저장(markSet)·캐시 삭제·fetch·알림 저장이 일어난 순서(한 배열에 적는다).
   // storageSet: 알림(VERSION_KEY) 저장만 적는다(해제 표시는 order의 markSet과 local로 본다).
   // storageValuesOk: 저장한 값이 모두 유한한 숫자(바뀐 시각)였는지 — 값 자체는 기록하지 않는다(토큰이 값으로 저장되는 회귀를 잡는다).
@@ -52,26 +52,14 @@ function install({ clientId = FAKE_CLIENT_ID, identity = true, tokenReply = () =
           for (const [k, v] of Object.entries(obj)) local.set(k, v);
         },
         remove: async (key) => {
+          if (key === MARK_KEY && markRemoveHold) await markRemoveHold;
           if (key === MARK_KEY && markRemoveFails) throw new Error("io");
+          if (key === MARK_KEY) calls.order.push("markRemove");
           local.delete(key);
         },
       },
     },
   };
-  if (session) {
-    chromeStub.storage.session = {
-      get: async (key) => (session.has(key) ? { [key]: session.get(key) } : {}),
-      set: async (obj) => {
-        if (!Object.values(obj).every((v) => typeof v === "number" && Number.isFinite(v))) calls.storageValuesOk = false;
-        if (sessionSetFails) throw new Error("quota");
-        for (const [k, v] of Object.entries(obj)) session.set(k, v);
-      },
-      remove: async (key) => {
-        if (sessionRemoveFails) throw new Error("io");
-        session.delete(key);
-      },
-    };
-  }
   if (identity) {
     chromeStub.identity = {
       getAuthToken: ({ interactive }, cb) => {
@@ -1085,41 +1073,34 @@ test("G19 해제 도중 서비스 워커 재시작·오프라인·저장 실패"
     await rejectsWith(auth.googleFetch("/v4/x"), DISCONNECTED);
     assert.equal(c.fetch.length, 0);
   }
-  // (사) local 저장이 실패해도 session에 남으면 해제는 성공이고, 워커가 다시 떠도(메모리 값 없음) 오프라인 폐기 뒤 다시 연결할 때까지 막는다.
+  // (사) 연결이 표시를 지우는 도중 해제가 시작되면, 해제의 저장은 그 삭제 뒤에 한다(앞선 연결이 뒤 해제의 표시를 지우지 못한다).
   {
-    const session = new Map();
-    let offline = true;
-    const fetchReply = () => {
-      if (offline) throw new TypeError("Failed to fetch");
-      return new Response("{}", { status: 200 });
-    };
-    install({ markSetFails: true, session, fetchReply });
-    await auth.clearGoogleToken();
-    assert.equal(typeof session.get(MARK_KEY), "number", "(사) session에 표시");
-    offline = false;
-    // 워커 재시작: 새 대역(local 비어 있음), session은 그대로.
-    const c = install({ session, fetchReply });
+    const hold = gate();
+    const c = install({ local: new Map([[MARK_KEY, 1]]), markRemoveHold: hold.promise });
+    const connecting = auth.connectGoogle();
+    for (let i = 0; i < 50 && !c.getAuthToken.includes(true); i++) await tick();
+    await tick();
+    const clearing = auth.clearGoogleToken();
+    await tick();
+    hold.open();
+    await connecting;
+    await clearing;
+    const marks = c.order.filter((o) => o === "markRemove" || o === "markSet");
+    assert.deepEqual(marks, ["markRemove", "markSet"], "(사) 삭제 뒤에 저장");
+    assert.equal(c.local.has(MARK_KEY), true, "(사) 뒤 해제의 표시가 남는다");
     await rejectsWith(auth.googleFetch("/v4/x", { method: "PUT", body: "{}" }), DISCONNECTED);
-    assert.equal(c.fetch.length, 0, "(사) 쓰기 0회");
-    await auth.connectGoogle();
-    assert.equal(session.has(MARK_KEY), false, "(사) 연결하면 두 곳 모두 지운다");
-    await auth.googleFetch("/v4/x");
-    assert.equal(c.fetch.length, 1);
+    assert.equal(apiCalls(c).length, 0, "(사) 쓰기 0회");
   }
-  // (아) 표시가 session에만 있어도 막고, session에서 지우지 못하면 연결 실패로 알린다.
+  // (아) 연결 때 표시를 지우지 못하면(실패를 알림) 이 워커에서는 저장소와 관계없이 계속 막는다.
   {
-    const c = install({ session: new Map([[MARK_KEY, 1]]), sessionRemoveFails: true });
-    await rejectsWith(auth.googleFetch("/v4/x"), DISCONNECTED);
+    install({ local: new Map([[MARK_KEY, 1]]), markRemoveFails: true });
     await rejectsWith(auth.connectGoogle(), MARK_NOT_CLEARED);
+    const c = install();
     await rejectsWith(auth.googleFetch("/v4/x"), DISCONNECTED);
     assert.equal(c.fetch.length, 0);
-  }
-  // (자) 두 곳 모두 저장하지 못하면 실패를 알린다.
-  {
-    install({ markSetFails: true, session: new Map(), sessionSetFails: true });
-    await rejectsWith(auth.clearGoogleToken(), MARK_NOT_SAVED);
-    install();
     await auth.connectGoogle();
+    await auth.googleFetch("/v4/x");
+    assert.equal(c.fetch.length, 1);
   }
   // (바) 오류·로그에 토큰이 없다.
   {

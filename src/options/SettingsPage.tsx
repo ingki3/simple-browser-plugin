@@ -419,9 +419,10 @@ export function SettingsPage() {
       const res = (await chrome.runtime.sendMessage({ kind: "google_disconnect" })) as { ok: boolean; error?: string } | undefined;
       await refreshGoogleStatus();
       // 해제 상태를 저장하지 못했으면 알린다(#335 — 다시 눌러야 서비스 워커가 다시 떠도 막힌다).
-      const failed = !!res && !res.ok;
+      // { ok: true }를 받았을 때만 성공으로 본다(응답 없음도 실패 — 해제를 확인하지 못했다).
+      const failed = res?.ok !== true;
       setGoogleDisconnectFailed(failed);
-      if (failed) setGoogleError(res?.error ?? "알 수 없는 오류");
+      if (failed) setGoogleError(res?.error ?? "확장이 응답하지 않아 연결 해제를 확인하지 못했습니다. '연결 해제'를 다시 눌러 주세요.");
     } catch (err) {
       setGoogleDisconnectFailed(true);
       setGoogleError(err instanceof Error ? err.message : String(err));
