@@ -18,7 +18,9 @@ const VERSION_KEY = "googleAuthVersion";
 // - fetchReply(url, init): fetch 응답(Response) 또는 throw.
 // - holdRemove: true면 removeCachedAuthToken 콜백을 calls.finishRemove()까지 부르지 않는다(삭제가 끝나기 전의 순서를 본다).
 // - signInEvent: false면 identity.onSignInChanged가 없다(로그인 상태 변화를 볼 수 없는 환경). calls.signInChanged()로 변화를 알린다.
-function install({ clientId = FAKE_CLIENT_ID, identity = true, tokenReply = () => FAKE_TOKEN, fetchReply = () => new Response("{}", { status: 200 }), holdRemove = false, signInEvent = true } = {}) {
+// - session: 주면 chrome.storage.session 대역(값을 담는 Map). 없으면 storage.session이 없는 환경이다(#335 해제 표시를 남기지 못함).
+//   sessionGet: 주면 get 대신 부른다(지연·실패를 흉내 낸다).
+function install({ clientId = FAKE_CLIENT_ID, identity = true, tokenReply = () => FAKE_TOKEN, fetchReply = () => new Response("{}", { status: 200 }), holdRemove = false, signInEvent = true, session, sessionGet } = {}) {
   // order: 캐시 삭제·fetch·알림 저장이 일어난 순서(한 배열에 적는다).
   // storageValuesOk: 저장한 값이 모두 유한한 숫자(바뀐 시각)였는지 — 값 자체는 기록하지 않는다(토큰이 값으로 저장되는 회귀를 잡는다).
   const calls = { getAuthToken: [], removeCached: [], storageSet: [], storageValuesOk: true, fetch: [], order: [] };
@@ -38,6 +40,22 @@ function install({ clientId = FAKE_CLIENT_ID, identity = true, tokenReply = () =
       },
     },
   };
+  if (session) {
+    chromeStub.storage.session = {
+      get: async (key) => {
+        if (sessionGet) return sessionGet(key);
+        return session.has(key) ? { [key]: session.get(key) } : {};
+      },
+      set: async (obj) => {
+        for (const [k, v] of Object.entries(obj)) session.set(k, v);
+        calls.order.push("sessionSet");
+      },
+      remove: async (key) => {
+        session.delete(key);
+        calls.order.push("sessionRemove");
+      },
+    };
+  }
   if (identity) {
     chromeStub.identity = {
       getAuthToken: ({ interactive }, cb) => {
@@ -325,6 +343,8 @@ const REAUTH = "Google 인증이 만료됐습니다. 설정에서 'Google 연결
 const NO_RESPONSE = "Google 응답을 받지 못했습니다. 쓰기 요청이었다면 반영됐는지 확인한 뒤 다시 시도하세요.";
 const UNREADABLE = "Google 응답을 읽지 못했습니다. 쓰기 요청이었다면 반영됐는지 확인한 뒤 다시 시도하세요.";
 const CHANGED = "Google 연결이 바뀌어 멈췄습니다. 다시 시도하세요.";
+const DISCONNECTING = "Google 연결을 끊는 중이라 보내지 않았습니다.";
+const UNFINISHED = "Google 연결 해제가 끝나지 않아 보내지 않았습니다. 설정에서 '연결 해제'나 'Google 연결'을 다시 눌러 주세요.";
 const ABORTED = "중단되어 다시 보내지 않았습니다.";
 const NOT_SENT = "중단되어 보내지 않았습니다.";
 const unauthorized = () => new Response('{"error":{"status":"UNAUTHENTICATED"}}', { status: 401, statusText: "Unauthorized" });
@@ -640,36 +660,17 @@ test("G12 연결을 끊은 뒤·끊는 중에 시작한 요청은 401이어도 �
     assert.equal(apiCalls(c).length, 1, "(가) API 요청은 최초 1회뿐");
     assert.equal(c.getAuthToken.filter((i) => i === false).length, tokenCallsBefore, "(가) 401 뒤 조용한 재발급 0회");
   }
-  // (나) 끊기를 시작해 폐기 응답을 기다리는 사이 요청을 시작 → 끊기·재연결이 끝난 뒤 401.
+  // (나)·(다) 끊기를 시작해 폐기 응답을 기다리는 사이 시작한 요청은 #335부터 첫 요청도 보내지 않는다(G16). 그 사이 재연결해도 같다.
   {
-    const { c, api, revoke } = setup();
+    const { c, revoke } = setup();
     const clearing = auth.clearGoogleToken();
     for (let i = 0; i < 50 && c.fetch.length < 1; i++) await tick();
     assert.equal(c.fetch.length, 1, "폐기 요청이 나가 보류됨");
-    const settled = rejectsWith(post(), CHANGED);
-    await untilApiSent(c);
-    revoke.open(new Response("{}", { status: 200 }));
-    await clearing;
+    await rejectsWith(post(), DISCONNECTING);
+    assert.equal(apiCalls(c).length, 0, "(나) 끊는 중에 시작한 요청은 첫 요청도 0회");
     await auth.connectGoogle();
-    const tokenCallsBefore = c.getAuthToken.filter((i) => i === false).length;
-    api.open(unauthorized());
-    await settled;
-    assert.equal(apiCalls(c).length, 1, "(나) API 요청은 최초 1회뿐");
-    assert.equal(c.getAuthToken.filter((i) => i === false).length, tokenCallsBefore, "(나) 401 뒤 조용한 재발급 0회");
-  }
-  // (다) (나)와 같되 폐기 응답을 계속 보류한 채(끊기가 끝나지 않음) 재연결하고 401.
-  {
-    const { c, api, revoke } = setup();
-    const clearing = auth.clearGoogleToken();
-    for (let i = 0; i < 50 && c.fetch.length < 1; i++) await tick();
-    const settled = rejectsWith(post(), CHANGED);
-    await untilApiSent(c);
-    await auth.connectGoogle();
-    const tokenCallsBefore = c.getAuthToken.filter((i) => i === false).length;
-    api.open(unauthorized());
-    await settled;
-    assert.equal(apiCalls(c).length, 1, "(다) API 요청은 최초 1회뿐");
-    assert.equal(c.getAuthToken.filter((i) => i === false).length, tokenCallsBefore, "(다) 401 뒤 조용한 재발급 0회");
+    await rejectsWith(post(), DISCONNECTING);
+    assert.equal(apiCalls(c).length, 0, "(다) 끊기가 끝나지 않았으면 재연결 뒤에도 0회");
     revoke.open(new Response("{}", { status: 200 }));
     await clearing;
   }
@@ -833,6 +834,167 @@ test("G15 연결 해제 로그: 폐기 요청이 성공 응답일 때만 revoked
   } finally {
     console.log = realLog;
     console.warn = realWarn;
+  }
+});
+
+// ---- #335: 연결 해제가 시작된 뒤에 시작한 요청은 첫 요청도 보내지 않는다 ----
+test("G16 해제가 진행 중이면 시트·드라이브(Docs 내보내기 포함) 요청을 하나도 보내지 않고 토큰도 받지 않는다", async () => {
+  const sheets = await import("../src/background/google/sheets.ts");
+  const drive = await import("../src/background/google/drive.ts");
+  const session = new Map();
+  const revoke = gate();
+  const c = install({ session, fetchReply: (url) => (url.startsWith("https://oauth2.googleapis.com/") ? revoke.promise : new Response("{}", { status: 200 })) });
+  const clearing = auth.clearGoogleToken();
+  for (let i = 0; i < 50 && c.fetch.length < 1; i++) await tick();
+  assert.equal(c.fetch.length, 1, "폐기 요청이 나가 보류됨");
+  const tokenCalls = c.getAuthToken.length;
+  for (const [what, call] of [
+    ["listSheets", () => sheets.listSheets("sheet-id")],
+    ["readRange", () => sheets.readRange("sheet-id", "A1")],
+    ["writeRange", () => sheets.writeRange("sheet-id", "A1", [["a"]])],
+    ["appendRows", () => sheets.appendRows("sheet-id", "A1", [["a"]])],
+    ["searchFiles", () => drive.searchFiles("q", 5)],
+    ["listRecent", () => drive.listRecent(undefined, 5)],
+    ["exportFile", () => drive.exportFile("doc-id", "txt", 100)],
+  ]) {
+    await rejectsWith(call(), DISCONNECTING);
+    assert.equal(apiCalls(c).length, 0, `${what}: 전송 0회`);
+  }
+  assert.equal(c.getAuthToken.length, tokenCalls, "해제 중에는 토큰도 받지 않는다");
+  // 해제 중 표시는 시각(숫자)뿐이다(토큰을 담지 않는다).
+  assert.equal(typeof session.get("googleDisconnecting"), "number");
+  revoke.open(new Response("{}", { status: 200 }));
+  await clearing;
+  assert.equal(session.has("googleDisconnecting"), false, "해제가 끝나면 표시를 지운다");
+  // 해제가 끝난 뒤에 시작한 요청은 지금처럼 나간다(토큰이 있으면).
+  await drive.listRecent(undefined, 5);
+  assert.equal(apiCalls(c).length, 1);
+});
+
+test("G17 요청과 해제가 겹치면: 토큰·표시를 기다리는 사이 해제가 시작된 요청은 보내지 않는다", async () => {
+  // (가) 토큰을 기다리는 사이 해제 시작 → 토큰이 와도 보내지 않는다(쓰기 0회).
+  {
+    const c = install({ session: new Map() });
+    const hold = gate();
+    const orig = globalThis.chrome.identity.getAuthToken;
+    let n = 0;
+    globalThis.chrome.identity.getAuthToken = (o, cb) => {
+      if (++n !== 1) return orig(o, cb);
+      c.getAuthToken.push(o.interactive);
+      hold.promise.then(() => cb(FAKE_TOKEN));
+    };
+    const settled = rejectsWith(auth.googleFetch("/v4/x", { method: "POST", body: "{}" }), DISCONNECTING);
+    for (let i = 0; i < 50 && c.getAuthToken.length < 1; i++) await tick();
+    const clearing = auth.clearGoogleToken();
+    hold.open();
+    await settled;
+    await clearing;
+    assert.equal(apiCalls(c).length, 0, "(가) 쓰기 요청 0회");
+  }
+  // (나) 해제 표시를 읽는 사이 해제 시작 → 보내지 않고, 끝나지 못한 해제가 아니라 '끊는 중' 안내.
+  {
+    const session = new Map();
+    const read = gate();
+    let held = true;
+    const c = install({ session, sessionGet: async (key) => {
+      if (held) {
+        held = false;
+        await read.promise;
+      }
+      return session.has(key) ? { [key]: session.get(key) } : {};
+    } });
+    const settled = rejectsWith(auth.googleFetch("/v4/x"), DISCONNECTING);
+    await tick();
+    const clearing = auth.clearGoogleToken();
+    await tick();
+    read.open();
+    await settled;
+    await clearing;
+    assert.equal(apiCalls(c).length, 0, "(나) 요청 0회");
+  }
+  // (다) 해제 시작 전에 보낸 요청은 그대로 두고(이미 나갔다), 해제가 끝나기 전 401이면 다시 보내지 않는다(#319 그대로).
+  {
+    const api = gate();
+    const c = install({ session: new Map(), fetchReply: (url) => (url.startsWith("https://oauth2.googleapis.com/") ? new Response("{}", { status: 200 }) : api.promise) });
+    const settled = rejectsWith(auth.googleFetch("/v4/x", { method: "POST", body: "{}" }), CHANGED);
+    for (let i = 0; i < 50 && apiCalls(c).length < 1; i++) await tick();
+    await auth.clearGoogleToken();
+    api.open(unauthorized());
+    await settled;
+    assert.equal(apiCalls(c).length, 1, "(다) 첫 요청 1회, 재전송 0회");
+  }
+  // (라) 해제 두 개가 겹치면 마지막 해제가 끝날 때까지 막고 표시도 남긴다.
+  {
+    const session = new Map();
+    const revokes = [];
+    const c = install({ session, fetchReply: (url) => {
+      if (!url.startsWith("https://oauth2.googleapis.com/")) return new Response("{}", { status: 200 });
+      const g = gate();
+      revokes.push(g);
+      return g.promise;
+    } });
+    const first = auth.clearGoogleToken();
+    const second = auth.clearGoogleToken();
+    for (let i = 0; i < 50 && revokes.length < 2; i++) await tick();
+    revokes[0].open(new Response("{}", { status: 200 }));
+    await first;
+    assert.equal(session.has("googleDisconnecting"), true, "(라) 남은 해제가 있으면 표시를 지우지 않는다");
+    await rejectsWith(auth.googleFetch("/v4/x"), DISCONNECTING);
+    revokes[1].open(new Response("{}", { status: 200 }));
+    await second;
+    assert.equal(session.has("googleDisconnecting"), false);
+    await auth.googleFetch("/v4/x");
+    assert.equal(apiCalls(c).length, 1, "(라) 모든 해제가 끝난 뒤에는 보낸다");
+  }
+});
+
+test("G18 해제 도중 서비스 워커가 다시 떴으면(표시만 남음) 보내지 않고, 해제나 연결을 다시 하면 풀린다", async () => {
+  const drive = await import("../src/background/google/drive.ts");
+  // 앞 워커가 남긴 표시(이 워커의 메모리에는 진행 중인 해제가 없다).
+  for (const redo of ["disconnect", "connect"]) {
+    const session = new Map([["googleDisconnecting", 1]]);
+    const c = install({ session });
+    await rejectsWith(drive.listRecent(undefined, 5), UNFINISHED);
+    await rejectsWith(auth.googleFetch("/v4/x", { method: "PUT", body: "{}" }), UNFINISHED);
+    assert.equal(c.fetch.length, 0, `${redo}: 요청 0회`);
+    assert.deepEqual(c.getAuthToken, [], `${redo}: 토큰도 받지 않는다`);
+    if (redo === "disconnect") await auth.clearGoogleToken();
+    else await auth.connectGoogle();
+    assert.equal(session.has("googleDisconnecting"), false, `${redo}: 표시를 지운다`);
+    const before = apiCalls(c).length;
+    await drive.listRecent(undefined, 5);
+    assert.equal(apiCalls(c).length, before + 1, `${redo}: 그 뒤에는 보낸다`);
+  }
+  // 실패한 연결(창을 닫음)은 표시를 지우지 않는다.
+  {
+    const session = new Map([["googleDisconnecting", 1]]);
+    const c = install({ session, tokenReply: (interactive) => (interactive ? { lastError: "The user did not approve access." } : FAKE_TOKEN) });
+    await assert.rejects(auth.connectGoogle());
+    assert.equal(session.has("googleDisconnecting"), true);
+    await rejectsWith(auth.googleFetch("/v4/x"), UNFINISHED);
+    assert.equal(c.fetch.length, 0);
+  }
+  // 표시를 읽지 못하면 보내지 않는다(보내지 않는 쪽).
+  {
+    const c = install({ session: new Map(), sessionGet: async () => {
+      throw new Error("storage failure");
+    } });
+    await rejectsWith(auth.googleFetch("/v4/x"), UNFINISHED);
+    assert.equal(c.fetch.length, 0);
+  }
+  // 오프라인으로 폐기 요청이 실패해도 해제는 끝나고 표시를 지운다.
+  {
+    const session = new Map();
+    let offline = true;
+    const c = install({ session, fetchReply: () => {
+      if (offline) throw new TypeError("Failed to fetch");
+      return new Response("{}", { status: 200 });
+    } });
+    await auth.clearGoogleToken();
+    assert.equal(session.has("googleDisconnecting"), false);
+    offline = false;
+    await auth.googleFetch("/v4/x");
+    assert.equal(apiCalls(c).length, 1);
   }
 });
 

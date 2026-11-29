@@ -77,6 +77,8 @@ export async function connectGoogle(): Promise<{ ok: true }> {
   authChanging += 1;
   try {
     await callGetAuthToken(true);
+    // 다시 연결했으면 서비스 워커 재시작으로 끝나지 못한 해제 표시를 지운다(진행 중인 해제가 없을 때만 — 그 해제가 끝날 때 지운다).
+    if (disconnecting === 0) await clearDisconnectMark();
   } finally {
     authChanging -= 1;
     bumpAuthVersion();
@@ -106,6 +108,51 @@ export async function getGoogleToken(): Promise<string> {
 let authChangeSeq = 0;
 let authChanging = 0;
 
+// 연결 해제만 세는 값(#335). 위 값은 401 재시도에만 쓰고(연결도 센다), 이 값은 첫 전송에도 쓴다 — 해제가 시작된 뒤에 시작했거나
+// 토큰을 기다리는 사이 해제가 시작된 요청은 한 번도 보내지 않는다(카카오의 연결 세대와 같은 뜻: 해제가 시작되면 그 뒤 전송은 없다).
+// 연결은 넣지 않는다(확정 사항의 범위는 해제뿐 — 연결 중의 첫 전송은 지금처럼 나간다).
+// - disconnectSeq: 해제가 시작될 때마다 1 오른다. disconnecting: 진행 중인 해제의 수.
+let disconnectSeq = 0;
+let disconnecting = 0;
+
+// 해제 도중 서비스 워커가 내려가면 메모리 값이 사라진다. 그때를 위해 해제가 진행 중이라는 표시를 chrome.storage.session(메모리 전용,
+// 브라우저를 끄면 사라짐)에 둔다. 값은 시작 시각(숫자)뿐이다. 해제가 끝나거나 다시 연결하면 지운다. 표시가 남아 있으면(해제가 끝나지
+// 못함) 요청을 보내지 않고 설정에서 해제나 연결을 다시 하라고 안내한다.
+const DISCONNECT_MARK_KEY = "googleDisconnecting";
+
+function sessionArea(): chrome.storage.StorageArea | null {
+  const area = (chrome.storage as { session?: chrome.storage.StorageArea } | undefined)?.session;
+  return area && typeof area.get === "function" && typeof area.set === "function" ? area : null;
+}
+
+async function setDisconnectMark(): Promise<void> {
+  try {
+    await sessionArea()?.set({ [DISCONNECT_MARK_KEY]: Date.now() });
+  } catch {
+    // 표시를 남기지 못해도 해제는 계속한다(같은 워커 안에서는 메모리 값이 막는다).
+  }
+}
+
+async function clearDisconnectMark(): Promise<void> {
+  try {
+    await sessionArea()?.remove(DISCONNECT_MARK_KEY);
+  } catch {
+    // 지우지 못하면 다음 해제·연결에서 다시 지운다.
+  }
+}
+
+// 끝나지 못한 해제 표시가 있는가. storage.session이 없으면(표시를 남길 수도 없다) false. 읽기가 실패하면 있다고 본다(보내지 않는 쪽).
+async function disconnectMarked(): Promise<boolean> {
+  const area = sessionArea();
+  if (!area) return false;
+  try {
+    const got = await area.get(DISCONNECT_MARK_KEY);
+    return got?.[DISCONNECT_MARK_KEY] !== undefined;
+  } catch {
+    return true;
+  }
+}
+
 // Chrome 프로필의 로그인 상태가 바뀐 횟수(메모리). getAuthToken은 계정을 지정하지 않으면 Chrome 프로필의 계정(동기화 계정, 없으면 첫
 // Google 웹 계정)을 쓰므로, 401 뒤 다시 받은 토큰이 처음 요청과 같은 계정의 것인지 토큰만으로는 알 수 없다. 요청이 도는 사이
 // 프로필의 계정 로그인·로그아웃이 한 번도 없었을 때만 같은 계정으로 보고 다시 보낸다(다른 계정의 권한으로 조회·쓰기가 실행되지 않게).
@@ -134,12 +181,19 @@ const REVOKE_URL = "https://oauth2.googleapis.com/revoke";
 
 export async function clearGoogleToken(): Promise<void> {
   if (!identityApi()) return;
+  // 순번·진행 중인 수는 기다리기 전에 함께 올린다 — 이 뒤에 시작한 요청은 첫 전송부터 막힌다.
   authChangeSeq += 1;
   authChanging += 1;
+  disconnectSeq += 1;
+  disconnecting += 1;
   try {
+    await setDisconnectMark();
     await clearGoogleTokenInner();
   } finally {
     authChanging -= 1;
+    disconnecting -= 1;
+    // 겹친 해제가 남아 있으면 마지막 해제가 끝날 때 지운다.
+    if (disconnecting === 0) await clearDisconnectMark();
     bumpAuthVersion();
   }
 }
@@ -204,6 +258,8 @@ const NO_RESPONSE = "Google 응답을 받지 못했습니다. 쓰기 요청이�
 const UNREADABLE = "Google 응답을 읽지 못했습니다. 쓰기 요청이었다면 반영됐는지 확인한 뒤 다시 시도하세요.";
 const REAUTH = "Google 인증이 만료됐습니다. 설정에서 'Google 연결'을 다시 눌러 주세요.";
 const CONNECTION_CHANGED = "Google 연결이 바뀌어 멈췄습니다. 다시 시도하세요.";
+const DISCONNECTING = "Google 연결을 끊는 중이라 보내지 않았습니다.";
+const DISCONNECT_UNFINISHED = "Google 연결 해제가 끝나지 않아 보내지 않았습니다. 설정에서 '연결 해제'나 'Google 연결'을 다시 눌러 주세요.";
 const ABORTED_BEFORE_SEND = "중단되어 보내지 않았습니다.";
 const ABORTED_BEFORE_RETRY = "중단되어 다시 보내지 않았습니다.";
 
@@ -259,14 +315,25 @@ export async function googleFetch(
 ): Promise<Response> {
   const startedSeq = authChangeSeq;
   const startedDuringChange = authChanging > 0;
+  const startedDisconnectSeq = disconnectSeq;
+  // 해제가 진행 중이면 토큰도 받지 않고 멈춘다(#335).
+  if (disconnecting > 0) throw new Error(DISCONNECTING);
   const signInWatched = watchSignIn();
   const startedSignIn = signInSeq;
   const url = path.startsWith("https://")
     ? path
     : `https://www.googleapis.com${path}`;
+  // 서비스 워커가 다시 뜨기 전에 시작한 해제가 끝나지 못했으면 보내지 않는다.
+  if (await disconnectMarked()) {
+    // 표시를 읽는 사이 이 워커에서 해제가 시작됐으면 그 안내가 맞다.
+    if (disconnectSeq !== startedDisconnectSeq || disconnecting > 0) throw new Error(DISCONNECTING);
+    throw new Error(DISCONNECT_UNFINISHED);
+  }
   const token = await getGoogleToken();
   // 토큰을 기다리는 사이 중단됐으면 처음부터 보내지 않는다.
   if (opts.signal?.aborted) throw new Error(ABORTED_BEFORE_SEND);
+  // 표시·토큰을 기다리는 사이 해제가 시작됐으면 보내지 않는다. 이 검사와 fetch 호출 사이에는 기다림이 없다(sendOnce → fetchLimited → fetch).
+  if (disconnectSeq !== startedDisconnectSeq || disconnecting > 0) throw new Error(DISCONNECTING);
   let attempt = await sendOnce(url, init, token);
   if (!attempt.ok && attempt.status === 401) {
     await callRemoveCachedAuthToken(token);
