@@ -159,6 +159,8 @@ export function SettingsPage() {
   const [googleStatus, setGoogleStatus] = useState<GoogleStatus | null>(null);
   const [googleBusy, setGoogleBusy] = useState<"connect" | "disconnect" | null>(null);
   const [googleError, setGoogleError] = useState<string | null>(null);
+  // 연결 해제가 실패했으면(#335 — 해제 상태 저장 실패 등) 상태가 "연결 필요"여도 연결 해제 버튼을 남겨 다시 누를 수 있게 한다.
+  const [googleDisconnectFailed, setGoogleDisconnectFailed] = useState(false);
   const [diag, setDiag] = useState<string | null>(null);
   const [diagBusy, setDiagBusy] = useState(false);
   // OpenRouter 모델·번역할 언어를 목록 밖에서 직접 입력하는지: 사용자가 "직접 입력"을 골랐거나, 화면 값(draft)이 목록 밖이면(저장된 값,
@@ -354,6 +356,7 @@ export function SettingsPage() {
         );
       }
       if (!res.ok) throw new Error(res.error ?? "알 수 없는 오류");
+      setGoogleDisconnectFailed(false);
       await refreshGoogleStatus();
     } catch (err) {
       setGoogleError(err instanceof Error ? err.message : String(err));
@@ -413,9 +416,15 @@ export function SettingsPage() {
     setGoogleBusy("disconnect");
     setGoogleError(null);
     try {
-      await chrome.runtime.sendMessage({ kind: "google_disconnect" });
+      const res = (await chrome.runtime.sendMessage({ kind: "google_disconnect" })) as { ok: boolean; error?: string } | undefined;
       await refreshGoogleStatus();
+      // 해제 상태를 저장하지 못했으면 알린다(#335 — 다시 눌러야 서비스 워커가 다시 떠도 막힌다).
+      // { ok: true }를 받았을 때만 성공으로 본다(응답 없음도 실패 — 해제를 확인하지 못했다).
+      const failed = res?.ok !== true;
+      setGoogleDisconnectFailed(failed);
+      if (failed) setGoogleError(res?.error ?? "확장이 응답하지 않아 연결 해제를 확인하지 못했습니다. '연결 해제'를 다시 눌러 주세요.");
     } catch (err) {
+      setGoogleDisconnectFailed(true);
       setGoogleError(err instanceof Error ? err.message : String(err));
     } finally {
       setGoogleBusy(null);
@@ -661,7 +670,7 @@ export function SettingsPage() {
                 >
                   {googleBusy === "connect" ? "연결 중…" : "Google 연결"}
                 </button>
-                {googleStatus?.connected && (
+                {(googleStatus?.connected || googleDisconnectFailed) && (
                   <button
                     type="button"
                     className="ghost-btn"

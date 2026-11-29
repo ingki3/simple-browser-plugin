@@ -1,4 +1,4 @@
-// 빌드한 확장 폴더의 manifest.json을 검사한다(웹 스토어 제출 조건, CI·릴리스에서 실행).
+// 빌드한 확장 폴더의 manifest.json과 고지문을 검사한다(웹 스토어 제출 조건, CI·릴리스에서 실행).
 // 사용: node scripts/checkManifest.mjs <폴더> [--google] [--no-maps] [--version X.X.XX]
 //   --google   identity 권한과 oauth2.client_id가 둘 다 있어야 한다(없으면 둘 다 없어야 한다)
 //   --no-maps  폴더에 .map 파일이 없고 web_accessible_resources에도 .map이 없어야 한다
@@ -62,6 +62,11 @@ for (const war of m.web_accessible_resources ?? []) {
     if (noMaps && r.endsWith(".map")) errors.push(`web_accessible_resources에 소스 맵: ${r}`);
     else if (!r.includes("*") && !fs.existsSync(path.join(dir, r))) errors.push(`web_accessible_resources의 파일이 없습니다: ${r}`);
   }
+}
+// 묶어 넣은 kordoc의 라이선스·고지문이 폴더 최상위에 있어야 한다(#333 — MIT·Apache-2.0 고지 의무, vite.config.ts가 복사).
+for (const notice of ["LICENSE.kordoc", "NOTICE.kordoc"]) {
+  const file = path.join(dir, notice);
+  if (!fs.existsSync(file) || !fs.statSync(file).isFile() || fs.statSync(file).size === 0) errors.push(`kordoc 고지문이 없습니다: ${notice}`);
 }
 if (noMaps) {
   const walk = (d) =>

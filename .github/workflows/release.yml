@@ -38,22 +38,20 @@ jobs:
       - name: manifest 검사
         run: node scripts/checkManifest.mjs dist --no-maps --version "${GITHUB_REF_NAME#v}"
       - name: ZIP 만들기
+        # 만드는 방법은 scripts/packageRelease.sh 한 곳에 둔다(tests/packageRelease.test.mjs가 두 ZIP의 내용을 검사).
         run: |
           name="simple-browser-plugin-$GITHUB_REF_NAME"
-          mkdir -p "out/$name"
-          cp -R dist/. "out/$name/"
-          cp LICENSE "out/$name/LICENSE"
-          # MCP 다리(#140): AI 도구에 등록해 쓰는 Node 프로그램(확장이 불러오지 않는다).
-          mkdir -p "out/$name/mcp"
-          cp mcp/sbp-mcp.mjs "out/$name/mcp/sbp-mcp.mjs"
-          # 소스 맵은 받는 사람에게 필요 없어 뺀다.
-          (cd out && zip -qr "$name.zip" "$name" -x "*.map")
+          bash scripts/packageRelease.sh "$name"
           echo "ZIP=out/$name.zip" >> "$GITHUB_ENV"
-          # 웹 스토어용: dist 내용을 ZIP 최상위에(manifest.json이 루트), LICENSE만 더한다.
-          store="out/$name-webstore.zip"
-          (cd dist && zip -qr "../$store" . -x "*.map")
-          zip -qj "$store" LICENSE
-          echo "STORE_ZIP=$store" >> "$GITHUB_ENV"
+          echo "STORE_ZIP=out/$name-webstore.zip" >> "$GITHUB_ENV"
+          echo "ZIP_DIR=$name" >> "$GITHUB_ENV"
+      # 압축해제 설치용 ZIP의 확장 폴더도 같은 검사를 받는다(kordoc 고지문 포함, #333).
+      - name: 설치용 ZIP 검사
+        run: |
+          check="$(mktemp -d)"
+          unzip -q "$ZIP" -d "$check"
+          test -f "$check/$ZIP_DIR/mcp/sbp-mcp.mjs" || { echo "설치용 ZIP에 mcp/ 다리가 없습니다." >&2; exit 1; }
+          node scripts/checkManifest.mjs "$check/$ZIP_DIR" --no-maps --version "${GITHUB_REF_NAME#v}"
       - name: 웹 스토어 ZIP 검사
         run: |
           check="$(mktemp -d)"

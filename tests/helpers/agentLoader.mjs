@@ -23,6 +23,8 @@ const WRAP = {
   "background/popups.ts": ["watchNewTabs"],
   "background/tools/handlers.ts": ["resolveTurnTab"],
   "background/repeatTasks.ts": ["registerRepeatTask"],
+  // 도구 실행(#336): 멈춘 뒤에 끝난 실행의 결과 줄을 대역으로 본다.
+  "background/tools/dispatcher.ts": ["executeTool"],
 };
 
 const hooks = `

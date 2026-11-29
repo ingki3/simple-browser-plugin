@@ -32,6 +32,20 @@ function pdfjsAssets(): Plugin {
   };
 }
 
+// 묶어 넣은 kordoc(HWP·HWPX 변환기, vendor/kordoc/)의 라이선스·고지문을 public/에 복사한다(생성물, git 제외, #333).
+// dist 최상위에 LICENSE.kordoc·NOTICE.kordoc으로 들어가 두 릴리스 ZIP 모두에 실린다(scripts/checkManifest.mjs가 검사).
+const KORDOC_NOTICES = ["LICENSE.kordoc", "NOTICE.kordoc"];
+function kordocNotices(): Plugin {
+  const src = path.resolve(__dirname, "vendor/kordoc/dist");
+  const out = path.resolve(__dirname, "public");
+  return {
+    name: "kordoc-notices",
+    config() {
+      for (const name of KORDOC_NOTICES) fs.copyFileSync(path.join(src, name), path.join(out, name));
+    },
+  };
+}
+
 const ALIAS = {
   "@": path.resolve(__dirname, "src"),
   // HWP·HWPX 변환기. kordoc를 브라우저용으로 묶은 결과물(vendor/kordoc/README.md 참고).
@@ -104,7 +118,7 @@ function contentScriptBundle(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [pdfjsAssets(), react(), crx({ manifest }), contentScriptBundle()],
+  plugins: [pdfjsAssets(), kordocNotices(), react(), crx({ manifest }), contentScriptBundle()],
   resolve: {
     alias: ALIAS,
   },

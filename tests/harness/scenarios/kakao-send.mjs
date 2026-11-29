@@ -135,6 +135,8 @@ export async function installKakao(h) {
             template = JSON.parse(p.get("template_object") ?? "null");
           } catch {}
           kk.memo.push({ url: u, method: init?.method, auth, keys: [...p.keys()], template });
+          // 요청의 중단 신호(#336 — 멈춤이 워커에 닿았는지 시나리오가 본다). __kk 밖에 둔다(__kk는 값만 담아 읽어 온다).
+          globalThis.__kkMemoSignal = init?.signal ?? null;
           if (kk.holdMemo) {
             kk.memoWaiting += 1;
             await globalThis.__kkGates.memo.promise;
@@ -264,6 +266,49 @@ export default [
       const r2 = await h.turn([send("거절할 글"), { text: "안 보냄" }], { onCard: (card) => card.locator(".btn-cancel").click() });
       expect(r2.cards === 1 && sendLog(r2).at(-1)?.error === "user_cancelled", `거절(${JSON.stringify(sendLog(r2))})`);
       expect((await kk(h)).memo.length === 0, "거절하면 전송 0");
+    }),
+  },
+  {
+    // #336: 멈춘 뒤에 끝난 보내기는 턴이 끝나 결과를 버렸었다(이미 간 조각 수가 패널에 안 보임).
+    name: "send_to_kakao: 보내는 중 패널에서 멈추면 남은 조각은 보내지 않고, 이미 간 조각 수를 패널 결과 줄에 보인다",
+    run: withKakao(async (h) => {
+      await connect(h);
+      const lines = Array.from({ length: 3 }, (_, i) => `${i}${"나".repeat(149)}`);
+      await h.sw.evaluate(() => {
+        globalThis.__kk.holdMemo = true;
+      });
+      try {
+        const r = await h.turn([send(lines.join("\n")), { text: "보냈습니다" }], {
+          onCard: async (card) => {
+            await card.locator(".btn-approve").click();
+            await waitUntil(async () => (await kk(h)).memoWaiting >= 1, { label: "첫 조각이 대역에 도착" });
+            await h.sw.evaluate(() => globalThis.__kkRelease("memo"));
+            await waitUntil(async () => (await kk(h)).memoWaiting >= 2, { label: "둘째 조각이 대역에 도착" });
+            // 둘째 조각의 응답을 기다리는 동안 멈춘다(대역 응답은 중단 신호로 풀리지 않는다 — 풀면 그 조각은 간 것이다).
+            await h.panel.click("button.composer-btn.danger");
+            // 워커가 멈춤을 처리해 둘째 조각의 요청 신호가 끊긴 뒤에 그 응답을 푼다(먼저 풀면 셋째 조각이 갈 수 있다).
+            await waitUntil(() => h.sw.evaluate(() => globalThis.__kkMemoSignal?.aborted === true), { label: "멈춤이 워커에 닿음" });
+            await h.sw.evaluate(() => {
+              globalThis.__kk.holdMemo = false;
+              globalThis.__kkRelease("memo");
+            });
+          },
+        });
+        expect(r.cards === 1, `카드 1개(${r.cards})`);
+        const row = h.panel.locator(".tool-result", { hasText: "이미 갔습니다" });
+        await waitUntil(async () => (await row.count()) === 1, { label: "멈춘 뒤 결과 줄" });
+        const rowText = await row.innerText();
+        expect(rowText.includes("앞서 멈춘 요청의 카카오톡 보내기") && rowText.includes("중단되어 보내기를 멈췄습니다") && rowText.includes("앞의 2개 메시지는 이미 갔습니다"), `이미 간 조각 수(${rowText})`);
+        expect(!rowText.includes(lines[0]) && !rowText.includes(lines[1]), "결과 줄에 보낸 글 없음");
+        const st = await kk(h);
+        expect(st.memo.length === 2 && st.memo.map((m) => m.template.text[0]).join("") === "01", `셋째 조각은 보내지 않음(${st.memo.length})`);
+        await noSecrets(h, r);
+      } finally {
+        await h.sw.evaluate(() => {
+          globalThis.__kk.holdMemo = false;
+          globalThis.__kkRelease("memo");
+        });
+      }
     }),
   },
   {

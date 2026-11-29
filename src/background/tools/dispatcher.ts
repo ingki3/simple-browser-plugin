@@ -29,6 +29,7 @@ import type {
   YoutubeTranscript,
 } from "@/lib/messages";
 import { toolArgsSchemas, type ToolArgs } from "@/lib/schemas";
+import { safeParseToolArgs } from "@/lib/toolArgBounds";
 import { DEFAULT_DOWNLOAD_FOLDER, normalizeNavigationUrl, sanitizeFilenameSegment } from "@/lib/sanitize";
 import { getSettings } from "../storage";
 import {
@@ -702,9 +703,10 @@ export function parseToolArgs<T extends ToolName>(
   rawArgs: unknown,
 ): ToolArgs[T] {
   const schema = toolArgsSchemas[toolName];
-  const result = schema.safeParse(rawArgs ?? {});
-  if (!result.success) {
-    throw new Error(`도구 '${toolName}' 인자 검증 실패: ${result.error.message}`);
+  // 큰 목록은 zod 검사 전에 거절한다(#334).
+  const result = safeParseToolArgs(schema, rawArgs ?? {});
+  if (!result.ok) {
+    throw new Error(`도구 '${toolName}' 인자 검증 실패: ${result.error}`);
   }
   return result.data as ToolArgs[T];
 }

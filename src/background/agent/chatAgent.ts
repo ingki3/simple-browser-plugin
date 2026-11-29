@@ -47,6 +47,8 @@ import { DONE, STALE, logToolFail, type RecordRun, type ToolCallContext } from "
 import { rememberPage, scheduleRepeat, type SpecialToolDeps } from "./specialTools";
 import { finishHandoff, handOff, type HandedOff, type HandoffDeps } from "./handoffFlow";
 import { ConversationGrants } from "./grants";
+import { TOOL_ARGS_JSON_ERROR, UNREGISTERED_TOOL_ERROR, UNREGISTERED_TOOL_ID, UNREGISTERED_TOOL_LABEL, isRegisteredName, parseToolArgsJson } from "@/lib/toolArgBounds";
+import { toolArgsSchemas } from "@/lib/schemas";
 
 import { isManualSite } from "@/lib/manualSites";
 import { decideApproval, withoutChatGrant, type ApprovalDecision } from "@/lib/approvalDecision";
@@ -145,6 +147,16 @@ type TurnOpts = { tabId?: number; site?: string; expect?: TurnExpect; approver?:
 // buildUserContent가 제안 턴의 대상이 바뀐 것을 알릴 때.
 const EXPECT_MISMATCH = Symbol("expect_mismatch");
 
+// 한 요청(턴) 안에서 세는 값. unregistered: 등록되지 않은 도구 이름 → 이 턴 안의 순번(#334, 기록·로그에는 순번만).
+type TurnReads = {
+  documents: number;
+  otherTabs: number;
+  telegramSends: number;
+  kakaoSends: number;
+  tabLinkReads: number;
+  unregistered?: Map<string, number>;
+};
+
 export class ChatAgent {
   private history: OpenRouterMessage[] = [];
   // 도구 호출의 내부 키를 만드는 값(#221): 대화마다 난수, 호출마다 순번.
@@ -170,6 +182,12 @@ export class ChatAgent {
   // 턴마다 증가. 중단되거나 새 턴에 밀린 루프는 자기 번호가 현재 값과 달라지므로
   // 늦게 끝난 도구 결과를 대화 기록에 쓰지 않고 빠진다.
   private currentTurn = 0;
+  // 실행 중인 send_to_kakao 호출과 그 턴(#336 — 한 번에 하나, runAuthorized가 실행 동안만 둔다).
+  private activeKakaoCall: { callId: string; turn: number } | null = null;
+  // 패널에서 멈출 때 실행 중이던 send_to_kakao 호출(stopByUser). 그 호출이 끝나면(reportAfterStop) 지운다.
+  // 같은 대화의 다음 요청이 시작되면(runUserTurn) 지운다 — 늦은 줄이 다음 요청의 답·결과 사이에 끼지 않게(#336 재계획, 범위 축소).
+  // 패널 멈춤이 아닌 abort(새 대화·연결 끊김·작업 전환)도 지운다.
+  private stoppedKakao: string | null = null;
   // 토큰 사용량(#126): 턴마다의 합계(턴 번호 → 합계, 그 턴이 끝날 때 남기고 지움)와 대화 누계. 누계는 기록을 비울 때 새 객체로
   // 바꾼다 — 끝나지 않은 옛 턴은 시작할 때 붙잡은 옛 누계에 더한다.
   private turnUsage = new Map<number, { total: UsageTotal; conversation: UsageTotal | null; start: number }>();
@@ -330,7 +348,18 @@ export class ChatAgent {
     return this.inputSession.canceledByUser;
   }
 
+  // 패널의 멈춤 버튼(abort_stream). 그때 카카오 보내기가 실행 중이었으면 그 호출을 기억해 두고, 멈춘 뒤에 끝나면 결과 줄(이미 간 조각 수)만
+  // 패널에 남긴다(#336, reportAfterStop). 다음 요청이 시작되거나 다른 중단(새 대화·연결 끊김·작업 전환)이 오면 기억을 지운다.
+  stopByUser(): void {
+    // 지금 턴의 호출만 기억한다(다음 요청을 멈출 때 앞 요청의 호출을 다시 기억하지 않게).
+    const k = this.activeKakaoCall;
+    const stopped = k && k.turn === this.currentTurn ? k.callId : this.stoppedKakao;
+    this.abort();
+    this.stoppedKakao = stopped;
+  }
+
   abort(): void {
+    this.stoppedKakao = null;
     this.currentTurn += 1;
     this.cancelInFlight();
     this.stopTranslations();
@@ -747,6 +776,8 @@ export class ChatAgent {
   private async runUserTurn(userText: string, opts: TurnOpts = {}): Promise<void> {
     // 이전 턴이 아직 돌고 있으면 끊는다. 백그라운드 번역은 대화가 이어지는 동안 유지한다.
     this.cancelInFlight();
+    // 멈춘 앞 요청의 카카오 보내기가 아직 안 끝났으면 그 결과 줄은 보이지 않는다(#336 — 이 요청의 답·결과 사이에 끼지 않게).
+    this.stoppedKakao = null;
     const turn = ++this.currentTurn;
     this.turnApprover = this.remote ? (opts.approver ?? null) : null;
     // 원격 대화의 작업 맡기기는 요청 하나 동안만(사용자가 진행을 보고 있지 않으므로 같은 대화의 다음 요청은 다시 묻는다).
@@ -1192,7 +1223,7 @@ export class ChatAgent {
     turn: number,
     turnTab: TurnTab,
     record: RecordRun,
-    reads: { documents: number; otherTabs: number; telegramSends: number; kakaoSends: number; tabLinkReads: number },
+    reads: TurnReads,
   ): Promise<boolean> {
     const toolName = fc.function.name as ToolName;
     // 경로 레시피(#297) 턴 제외 4·5번: 관측 전용이 아닌 호출은 "허락 없는 자동 실행"에서 카드 없이 실행됐을 때만(그림자 판정,
@@ -1212,7 +1243,7 @@ export class ChatAgent {
     turn: number,
     turnTab: TurnTab,
     record: RecordRun,
-    reads: { documents: number; otherTabs: number; telegramSends: number; kakaoSends: number; tabLinkReads: number },
+    reads: TurnReads,
     shadow: { auto: boolean },
   ): Promise<boolean> {
     const toolName = fc.function.name as ToolName;
@@ -1229,9 +1260,32 @@ export class ChatAgent {
       record(toolName, key, false, `error:${msg}`, msg, failCode ? { failCode } : {});
     };
 
+    // 등록되지 않은 이름은 인자를 읽기 전에 고정 문구로 실패시킨다(이름은 모델이 준 글자라 오류 글·로그에 넣지 않음, #43·#334).
+    if (!isRegisteredName(toolArgsSchemas, toolName)) {
+      // 대화 기록의 name은 제공자와 호출을 짝짓는 값이라 그대로 둔다. 패널(callId로 짝지음)에는 고정 이름을 보내고,
+      // 헛돌기 감지 기록(그 이름이 hop:spin 로그로 감)에는 고정 식별자를 쓴다. 이 갈래는 바로 끝나 다른 패널 이벤트가 없다.
+      debugLog("tool:result", "unregistered tool fail");
+      this.send({ kind: "tool_result", callId, toolName: UNREGISTERED_TOOL_LABEL as ToolName, ok: false, summary: UNREGISTERED_TOOL_ERROR });
+      this.history.push({ role: "tool", tool_call_id: modelCallId, name: toolName, content: this.toolContent(turnTab, { error: UNREGISTERED_TOOL_ERROR }) });
+      this.noteRebases(callId);
+      // 이름마다 순번을 주고 인자는 지문으로만 비교해, 이름·인자가 다른 호출을 같은 호출의 반복으로 보지 않게 한다.
+      // 순번표는 이 요청(턴)의 reads에 둔다 — 헛돌기 판정이 이 턴의 기록만 보고, 끝난 턴이 새 턴의 표를 건드리지 않게.
+      const ids = (reads.unregistered ??= new Map<string, number>());
+      let seq = ids.get(String(fc.function.name));
+      if (seq === undefined) {
+        seq = ids.size + 1;
+        ids.set(String(fc.function.name), seq);
+      }
+      record(`${UNREGISTERED_TOOL_ID} #${seq}`, fingerprint(fc.function.arguments ?? ""), false, `error:${UNREGISTERED_TOOL_ERROR}`, UNREGISTERED_TOOL_ERROR);
+      return true;
+    }
+
     let parsedArgs: unknown;
     try {
-      parsedArgs = parseToolArgs(toolName, JSON.parse(fc.function.arguments || "{}"));
+      // JSON 문법 오류 글에는 인자 원문 일부가 들어가므로 고정 문구로 바꾼다(#43, #334).
+      const raw = parseToolArgsJson(fc.function.arguments);
+      if (!raw.ok) throw new Error(`도구 '${toolName}' 인자 검증 실패: ${TOOL_ARGS_JSON_ERROR}`);
+      parsedArgs = parseToolArgs(toolName, raw.value);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       logToolFail(toolName, msg);
@@ -1894,6 +1948,7 @@ export class ChatAgent {
     }
     const toolAbort = new AbortController();
     this.activeTool = toolAbort;
+    if (toolName === "send_to_kakao") this.activeKakaoCall = { callId, turn };
     // 외부 데이터를 가져오는 도구는 성공·실패와 관계없이(오류에도 파일 이름 등이 실린다) 결과를 문맥에 넣기 전에 보호를 켠다.
     // 같은 응답의 다음 도구 호출은 이 뒤에 순서대로 실행되므로 바로 적용된다.
     if (TOOL_POLICY[toolName].bringsExternal) {
@@ -1908,7 +1963,10 @@ export class ChatAgent {
         inputSession: this.inputSession,
         timeoutScale: providerAdapter(this.provider).timeoutScale,
       });
-      if (this.isStale(turn)) return false;
+      if (this.isStale(turn)) {
+        this.reportAfterStop(callId, result.ok, result.summary);
+        return false;
+      }
       debugLog(
         "tool:result",
         `${toolName} ${result.ok ? "ok" : "fail"} · ${result.summary.slice(0, 140)}`,
@@ -1963,15 +2021,30 @@ export class ChatAgent {
           chrome.tabs.sendMessage(tabId, { kind: "translate_stop", session: translationSession }).catch(() => {});
         }
       }
-      if (this.isStale(turn)) return false;
       const msg = err instanceof Error ? err.message : String(err);
+      if (this.isStale(turn)) {
+        this.reportAfterStop(callId, false, msg);
+        return false;
+      }
       // 턴 탭 해석(내부 페이지·닫힌 탭) 등 실행 전 단계에서 실패해도 결과 줄을 남긴다(#54).
       logToolFail(toolName, msg);
       failCall(msg, argsKey, grantRan ? `이번 대화 허락으로 실행 · ${msg}` : msg);
     } finally {
       if (this.activeTool === toolAbort) this.activeTool = null;
+      if (this.activeKakaoCall?.callId === callId) this.activeKakaoCall = null;
     }
     return true;
+  }
+
+  // 패널에서 멈춘 뒤에 끝난 카카오 보내기(#336): 몇 개가 이미 갔는지(또는 다 갔는지·갔는지 모르는지) 사용자가 알 수 있게 결과 줄만
+  // 패널에 보낸다. 턴은 이미 끝났으므로 기록·모델에는 넣지 않는다(다른 늦은 결과와 같다). 문구는 kakaoSendErrorText·실행 요약의 고정 문구다
+  // (보낸 글·응답 원문·토큰 없음). 다음 요청이 시작됐거나 패널 멈춤이 아닌 중단(새 대화·연결 끊김)이면 stoppedKakao가 지워져 보내지 않는다.
+  // 늦게 도착하는 결과를 요청·대화를 넘어 맞추는 장치는 두지 않는다(#336 같은 줄기 재계획 — 범위 축소).
+  private reportAfterStop(callId: string, ok: boolean, summary: string): void {
+    if (this.stoppedKakao !== callId) return;
+    this.stoppedKakao = null;
+    debugLog("tool:result_after_stop", `send_to_kakao ${ok ? "ok" : "fail"}`);
+    this.send({ kind: "tool_result", callId, toolName: "send_to_kakao", ok, summary: `앞서 멈춘 요청의 카카오톡 보내기 · ${summary}` });
   }
 
   // 같은 호출의 같은 실패 반복(#318): 방금 기록한 호출이 같은 도구·같은 인자로 같은 종류의 실패를 거듭했으면, 이 호출이 남긴
@@ -2019,7 +2092,7 @@ export class ChatAgent {
       });
     };
     // 승인 카드를 연달아 띄워 습관적으로 허용하게 만드는 것을 막는다.
-    const reads = { documents: 0, otherTabs: 0, telegramSends: 0, kakaoSends: 0, tabLinkReads: 0 };
+    const reads: TurnReads = { documents: 0, otherTabs: 0, telegramSends: 0, kakaoSends: 0, tabLinkReads: 0 };
     // 생각만 하다 응답 상한에 걸려 빈 답이 나오면 생각을 줄여 한 번 더 시도한다(턴마다 한 번).
     let lengthRetried = false;
     let lowReasoning = false;
