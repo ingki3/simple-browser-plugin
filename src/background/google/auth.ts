@@ -103,14 +103,16 @@ export async function connectGoogle(): Promise<{ ok: true }> {
       // 기록을 기다리는 사이 해제가 시작됐으면(성공·실패 모두) 이 연결은 지금 상태를 바꾸지 않고 바뀌었다고 알린다.
       if (stale()) throw new Error(CONNECT_STALE);
       if (!ok) {
-        // 같은 세대를 다른 연결이 이미 풀었으면(설정 탭 두 곳에서 겹침) 이 실패로 다시 막지 않는다.
-        const now = await readMarks();
+        // 같은 세대를 다른 연결이 이미 풀었으면(설정 탭 두 곳에서 겹침) 이 실패로 다시 막지 않는다. local만 본다(브라우저를 다시 켜도
+        // 남는 기록이어야 푼 것으로 본다 — 이 연결이 session에만 남긴 기록은 세지 않는다).
+        const now = await readMarks(true);
         if (stale()) throw new Error(CONNECT_STALE);
         if (!now || (now.disconnected !== undefined && !now.reconnected)) {
           disconnectUnsaved = true;
           throw new Error(CONNECT_MARK_NOT_CLEARED);
         }
       }
+      lastResolvedId = seen.disconnected;
     }
     if (stale()) throw new Error(CONNECT_STALE);
     disconnectUnsaved = false;
@@ -172,59 +174,75 @@ let lastMarkId = 0;
 let reconnectSeq = 0;
 // 막힌 해제 세대를 푸는 기록을 저장하는 중인 연결의 수(메모리).
 let reconnecting = 0;
+// 이 워커에서 연결이 마지막으로 푼 해제 세대 번호(메모리). 요청이 시작할 때 이미 풀린 세대였는지 가린다(다른 설정 탭의 기록이 아직 저장
+// 중이어도 이미 풀린 세대에서 시작한 요청은 막지 않는다).
+let lastResolvedId: number | undefined;
 
-function localArea(): chrome.storage.StorageArea | null {
-  const area = chrome.storage?.local;
-  return area && typeof area.get === "function" && typeof area.set === "function" ? area : null;
+// 시험 전용: 서비스 워커가 다시 뜬 것처럼 메모리 값을 비운다(진행 중인 연결·해제·요청이 없을 때만 부른다).
+export function resetGoogleAuthMemoryForTest(): void {
+  disconnectUnsaved = false;
+  reconnectSeq = 0;
+  reconnecting = 0;
+  lastResolvedId = undefined;
 }
 
-// 새 해제 세대 번호를 저장했으면 true. storage.local.set은 첫 기다림 전에 부른다.
+// 표시는 local(브라우저를 다시 켜도 남음)과 session(워커가 다시 떠도 남음, local 쓰기가 실패했을 때의 예비) 두 곳에 같이 쓴다. 성공 여부는
+// local로만 판단한다(local에 못 쓰면 실패로 알린다). 막을지는 두 곳을 합쳐 본다.
+function areaOk(a: chrome.storage.StorageArea | undefined): a is chrome.storage.StorageArea {
+  return !!a && typeof a.get === "function" && typeof a.set === "function";
+}
+function localArea(): chrome.storage.StorageArea | null {
+  const a = chrome.storage?.local;
+  return areaOk(a) ? a : null;
+}
+function markAreas(localOnly = false): chrome.storage.StorageArea[] {
+  const st = chrome.storage as { local?: chrome.storage.StorageArea; session?: chrome.storage.StorageArea } | undefined;
+  return (localOnly ? [st?.local] : [st?.local, st?.session]).filter(areaOk);
+}
+
+// 두 곳에 같은 값을 쓴다(둘 다 첫 기다림 전에 부른다). local에 썼으면 true. local이 없으면 none을 돌려준다.
+async function writeMarks(obj: Record<string, number>, none: boolean): Promise<boolean> {
+  const local = localArea();
+  const writes = markAreas().map((area) => area.set(obj).then(() => true, () => false));
+  const results = await Promise.all(writes);
+  if (!local) return none;
+  return results[0] === true;
+}
+
+// 새 해제 세대 번호를 저장했으면(local) true. storage.set은 첫 기다림 전에 부른다.
 async function saveDisconnectedMark(): Promise<boolean> {
-  const area = localArea();
-  if (!area) return false;
   // 워커 안에서는 늘 커지고, 워커가 다시 떠도 시각과 무작위 소수로 이전 번호와 겹치지 않게 한다.
   lastMarkId = Math.max(Date.now(), lastMarkId + 1);
-  try {
-    await area.set({ [DISCONNECTED_KEY]: lastMarkId + Math.random() });
-    return true;
-  } catch {
-    return false;
-  }
+  return writeMarks({ [DISCONNECTED_KEY]: lastMarkId + Math.random() }, false);
 }
 
 // 다시 연결했다는 기록(그 연결이 본 해제 번호). 저장소가 없으면 기록할 것도 없다.
-async function saveReconnected(id: number): Promise<boolean> {
-  const area = localArea();
-  if (!area) return true;
-  try {
-    await area.set({ [reconnectedKey(id)]: 1 });
-    return true;
-  } catch {
-    return false;
-  }
+function saveReconnected(id: number): Promise<boolean> {
+  return writeMarks({ [reconnectedKey(id)]: 1 }, true);
 }
 
-// 지금 해제 세대 번호와 그 세대를 다시 연결했는지 읽는다. 저장소가 없으면 빈 값(표시를 남길 수도 없었다 — 메모리 값이 막는다). 읽지 못하면 null.
-async function readMarks(): Promise<{ disconnected?: number; reconnected: boolean } | null> {
-  const area = localArea();
-  if (!area) return { reconnected: false };
+// 지금 해제 세대 번호(두 곳 중 큰 값)와 그 세대를 다시 연결했는지 읽는다. 저장소가 없으면 빈 값(표시를 남길 수도 없었다 — 메모리 값이
+// 막는다). 어느 한 곳이라도 읽지 못하면 null.
+async function readMarks(localOnly = false): Promise<{ disconnected?: number; reconnected: boolean } | null> {
+  const areas = markAreas(localOnly);
   try {
-    const got = ((await area.get(DISCONNECTED_KEY)) ?? {}) as Record<string, unknown>;
-    const v = got[DISCONNECTED_KEY];
-    if (typeof v !== "number" || !Number.isFinite(v)) return { reconnected: false };
-    const key = reconnectedKey(v);
-    const rec = ((await area.get(key)) ?? {}) as Record<string, unknown>;
-    return { disconnected: v, reconnected: rec[key] !== undefined };
+    let current: number | undefined;
+    for (const area of areas) {
+      const got = ((await area.get(DISCONNECTED_KEY)) ?? {}) as Record<string, unknown>;
+      const v = got[DISCONNECTED_KEY];
+      if (typeof v === "number" && Number.isFinite(v) && (current === undefined || v > current)) current = v;
+    }
+    if (current === undefined) return { reconnected: false };
+    const key = reconnectedKey(current);
+    let reconnected = false;
+    for (const area of areas) {
+      const rec = ((await area.get(key)) ?? {}) as Record<string, unknown>;
+      if (rec[key] !== undefined) reconnected = true;
+    }
+    return { disconnected: current, reconnected };
   } catch {
     return null;
   }
-}
-
-// 다시 연결하지 않은 해제가 있는가. 읽기가 실패하면 있다고 본다(보내지 않는 쪽).
-async function disconnectedMarked(): Promise<boolean> {
-  const m = await readMarks();
-  if (!m) return true;
-  return m.disconnected !== undefined && !m.reconnected;
 }
 
 // Chrome 프로필의 로그인 상태가 바뀐 횟수(메모리). getAuthToken은 계정을 지정하지 않으면 Chrome 프로필의 계정(동기화 계정, 없으면 첫
@@ -397,20 +415,28 @@ export async function googleFetch(
   const startedDuringChange = authChanging > 0;
   const startedDisconnectSeq = disconnectSeq;
   const startedReconnectSeq = reconnectSeq;
+  // 막힌 세대를 푸는 기록이 저장 중일 때 시작했으면, 이미 풀린 세대(이 워커가 푼 마지막 세대)가 아닌 한 막힌 상태에서 시작한 것이다.
+  const startedDuringReconnect = reconnecting > 0;
+  const startedResolved = lastResolvedId;
   // 해제가 진행 중이거나 해제한 뒤 다시 연결하지 않았으면 토큰도 받지 않고 멈춘다(#335).
   if (disconnecting > 0) throw new Error(DISCONNECTING);
-  // 막힌 세대를 푸는 기록이 아직 저장 중이면 이 요청은 막힌 상태에서 시작한 것이다.
-  if (disconnectUnsaved || reconnecting > 0) throw new Error(DISCONNECTED);
+  if (disconnectUnsaved) throw new Error(DISCONNECTED);
   const signInWatched = watchSignIn();
   const startedSignIn = signInSeq;
   const url = path.startsWith("https://")
     ? path
     : `https://www.googleapis.com${path}`;
-  const marked = await disconnectedMarked();
+  // 읽기가 실패하면 막혔다고 본다(보내지 않는 쪽).
+  const m = await readMarks();
+  const marked = !m || (m.disconnected !== undefined && !m.reconnected);
   // 표시를 읽는 사이 이 워커에서 해제가 시작됐으면 그 안내가 맞다.
   if (marked && (disconnectSeq !== startedDisconnectSeq || disconnecting > 0)) throw new Error(DISCONNECTING);
-  // 막혀 있었거나, 읽는 사이 연결이 막힌 세대를 풀기 시작했으면(이 요청은 막힌 상태에서 시작했을 수 있다 — 뒤의 연결을 소급하지 않는다) 보내지 않는다.
-  if (marked || reconnectSeq !== startedReconnectSeq) throw new Error(DISCONNECTED);
+  if (marked) throw new Error(DISCONNECTED);
+  // 풀린 세대로 읽혔어도, 이 요청이 시작한 뒤(또는 기록 저장 중에) 연결이 그 세대를 풀었으면 막힌 상태에서 시작한 요청이다 — 뒤의 연결을
+  // 소급하지 않는다. 요청이 시작할 때 이미 이 워커가 그 세대를 풀어 두었으면 상관없다.
+  if (m.disconnected !== undefined && (startedDuringReconnect || reconnectSeq !== startedReconnectSeq) && startedResolved !== m.disconnected) {
+    throw new Error(DISCONNECTED);
+  }
   const token = await getGoogleToken();
   // 토큰을 기다리는 사이 중단됐으면 처음부터 보내지 않는다.
   if (opts.signal?.aborted) throw new Error(ABORTED_BEFORE_SEND);

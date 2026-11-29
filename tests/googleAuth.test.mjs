@@ -25,7 +25,8 @@ const markBlocks = (local) => local.has(MARK_KEY) && !local.has(RECON_PREFIX + l
 // - local: chrome.storage.local에 담긴 값(Map, #335 해제 표시). 앞 워커가 남긴 값을 흉내 내려면 미리 넣어 준다.
 //   localGet: 주면 get 대신 부른다(지연·실패). markSetFails·reconnectSetFails: 해제 표시·다시 연결 기록 저장을 실패시킨다.
 //   reconnectSetHold: 주면 다시 연결 기록이 그 promise를 기다린 뒤 반영된다(늦게 반영되는 순서를 본다).
-function install({ clientId = FAKE_CLIENT_ID, identity = true, tokenReply = () => FAKE_TOKEN, fetchReply = () => new Response("{}", { status: 200 }), holdRemove = false, signInEvent = true, local = new Map(), localGet, markSetFails = false, reconnectSetFails = false, reconnectSetHold } = {}) {
+// - session: 주면 chrome.storage.session 대역(Map). 없으면 storage.session이 없는 환경이다.
+function install({ clientId = FAKE_CLIENT_ID, identity = true, tokenReply = () => FAKE_TOKEN, fetchReply = () => new Response("{}", { status: 200 }), holdRemove = false, signInEvent = true, local = new Map(), localGet, markSetFails = false, reconnectSetFails = false, reconnectSetHold, session } = {}) {
   // order: 해제 표시 저장(markSet)·캐시 삭제·fetch·알림 저장이 일어난 순서(한 배열에 적는다).
   // storageSet: 알림(VERSION_KEY) 저장만 적는다(해제 표시·다시 연결 기록은 order의 markSet·reconnectSet과 local로 본다).
   // storageValuesOk: 저장한 값이 모두 유한한 숫자(바뀐 시각)였는지 — 값 자체는 기록하지 않는다(토큰이 값으로 저장되는 회귀를 잡는다).
@@ -66,6 +67,19 @@ function install({ clientId = FAKE_CLIENT_ID, identity = true, tokenReply = () =
       },
     },
   };
+  if (session) {
+    chromeStub.storage.session = {
+      get: async (key) => {
+        const out = {};
+        for (const k of Array.isArray(key) ? key : [key]) if (session.has(k)) out[k] = session.get(k);
+        return out;
+      },
+      set: async (obj) => {
+        if (!Object.values(obj).every((v) => typeof v === "number" && Number.isFinite(v))) calls.storageValuesOk = false;
+        for (const [k, v] of Object.entries(obj)) session.set(k, v);
+      },
+    };
+  }
   if (identity) {
     chromeStub.identity = {
       getAuthToken: ({ interactive }, cb) => {
@@ -1234,6 +1248,42 @@ test("G19 해제 도중 서비스 워커 재시작·오프라인·저장 실패"
     await failing;
     await auth.googleFetch("/v4/x");
     assert.equal(apiCalls(c2).length, 1, "(하) 성공한 연결의 요청은 막히지 않는다");
+  }
+  // (거) local에 해제 표시를 못 써도 session에 남아, 워커가 다시 뜬 뒤(메모리 값 없음) 오프라인 폐기라 토큰이 나와도 보내지 않는다.
+  {
+    const session = new Map();
+    let offline = true;
+    const fetchReply = () => {
+      if (offline) throw new TypeError("Failed to fetch");
+      return new Response("{}", { status: 200 });
+    };
+    const local = new Map();
+    install({ local, session, markSetFails: true, fetchReply });
+    await rejectsWith(auth.clearGoogleToken(), MARK_NOT_SAVED);
+    assert.equal(typeof session.get(MARK_KEY), "number", "(거) session에 표시");
+    offline = false;
+    auth.resetGoogleAuthMemoryForTest();
+    const c = install({ local, session, fetchReply });
+    await rejectsWith(auth.googleFetch("/v4/x", { method: "PUT", body: "{}" }), DISCONNECTED);
+    assert.equal(c.fetch.length, 0, "(거) 워커 재시작 뒤 쓰기 0회");
+    await auth.connectGoogle();
+    await auth.googleFetch("/v4/x");
+    assert.equal(c.fetch.length, 1, "(거) 다시 연결하면 보낸다");
+  }
+  // (너) 한 설정 탭의 연결이 같은 세대를 이미 풀었으면, 다른 탭의 기록이 아직 저장 중이어도 그 뒤에 시작한 요청은 보낸다.
+  {
+    const local = new Map([[MARK_KEY, 1]]);
+    const hold = gate();
+    const cb = install({ local, reconnectSetHold: hold.promise });
+    const slow = auth.connectGoogle();
+    for (let i = 0; i < 50 && !cb.order.includes("reconnectSet"); i++) await tick();
+    // 앞 기록이 반영되기 전이라 두 번째 연결도 같은 세대를 풀지 않은 것으로 본다.
+    const ca = install({ local });
+    await auth.connectGoogle();
+    await auth.googleFetch("/v4/x");
+    assert.equal(apiCalls(ca).length, 1, "(너) 이미 풀린 세대에서 시작한 요청은 보낸다");
+    hold.open();
+    await slow;
   }
   // (아) 연결 때 기록을 남기지 못하면(실패를 알림) 이 워커에서는 저장소와 관계없이 계속 막는다.
   {
