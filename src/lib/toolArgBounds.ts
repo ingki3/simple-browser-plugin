@@ -29,10 +29,20 @@ function countExceeds(value: unknown, max: number): boolean {
   while (stack.length) {
     const v = stack.pop();
     if (v === null || typeof v !== "object") continue;
-    const items: unknown[] = Array.isArray(v) ? v : Object.values(v as Record<string, unknown>);
-    count += items.length;
-    if (count > max) return true;
-    for (const item of items) if (item !== null && typeof item === "object") stack.push(item);
+    if (Array.isArray(v)) {
+      count += v.length;
+      if (count > max) return true;
+      for (const item of v) if (item !== null && typeof item === "object") stack.push(item);
+      continue;
+    }
+    // 객체는 키를 하나씩 세며 넘는 순간 멈춘다(값 배열을 통째로 만들지 않는다).
+    const obj = v as Record<string, unknown>;
+    for (const key in obj) {
+      if (!Object.prototype.hasOwnProperty.call(obj, key)) continue;
+      if (++count > max) return true;
+      const item = obj[key];
+      if (item !== null && typeof item === "object") stack.push(item);
+    }
   }
   return false;
 }
@@ -185,6 +195,17 @@ export function toolArgIssueText(schema: z.ZodTypeAny, error: z.ZodError): strin
   });
   if (error.issues.length > MAX_TOOL_ARG_ISSUES) lines.push(`(문제 ${error.issues.length - MAX_TOOL_ARG_ISSUES}개 더 있음)`);
   return lines.join("\n");
+}
+
+// 모델이 준 인자 글(JSON)을 읽는다. 문법 오류 글(JSON.parse의 오류)에는 원문 일부가 들어가므로 쓰지 않고
+// 고정 문구(TOOL_ARGS_JSON_ERROR)로 알린다(#43). 빈 글은 지금처럼 {}로 본다.
+export const TOOL_ARGS_JSON_ERROR = "인자가 올바른 JSON이 아닙니다. 따옴표·괄호를 확인해 다시 호출하세요.";
+export function parseToolArgsJson(text: string | undefined): { ok: true; value: unknown } | { ok: false } {
+  try {
+    return { ok: true, value: JSON.parse(text || "{}") };
+  } catch {
+    return { ok: false };
+  }
 }
 
 // 크기 검사 → zod 검사. dispatcher의 parseToolArgs가 쓴다.

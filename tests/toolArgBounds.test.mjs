@@ -10,6 +10,8 @@ import {
   toolArgIssueText,
   toolArgSizeError,
   withMaxKeys,
+  parseToolArgsJson,
+  TOOL_ARGS_JSON_ERROR,
 } from "../src/lib/toolArgBounds.ts";
 import { sendToTelegramArgs } from "../src/lib/telegramSendArgs.ts";
 import { sendToKakaoArgs } from "../src/lib/kakaoSendArgs.ts";
@@ -45,14 +47,41 @@ test("상한 안의 배열은 zod 검사를 그대로 탄다", () => {
   assert.equal(box.n, 200);
 });
 
-test("백만 개짜리 잘못된 배열도 문제 없이 곧바로 거절한다(advisory 재현 모양)", () => {
+test("백만 개짜리 잘못된 배열은 zod를 부르지 않고 거절한다(advisory 재현 모양)", () => {
   const schema = z.object({ urls: z.array(z.string().url()).min(1).max(200) }).strict();
-  const t = performance.now();
+  let calls = 0;
+  const orig = schema.safeParse.bind(schema);
+  schema.safeParse = (v) => {
+    calls++;
+    return orig(v);
+  };
   const r = safeParseToolArgs(schema, { urls: Array(1_000_000).fill(0) });
   assert.equal(r.ok, false);
   assert.match(r.error, /^인자가 너무 큽니다/);
   assert.ok(r.error.length < 200);
-  assert.ok(performance.now() - t < 200);
+  assert.equal(calls, 0);
+  assert.equal(safeParseToolArgs(schema, { urls: ["https://a.example"] }).ok, true);
+  assert.equal(calls, 1);
+});
+
+test("인자 JSON 문법 오류는 원문 없이 고정 문구로 알린다", () => {
+  const bad = `{"fills":[{"id":"a","value":"${SECRET}}]}`;
+  // V8 오류 글에는 원문 일부가 들어간다(이 시험의 전제).
+  assert.throws(() => JSON.parse(bad), (e) => e instanceof SyntaxError);
+  assert.deepEqual(parseToolArgsJson(bad), { ok: false });
+  assert.ok(!TOOL_ARGS_JSON_ERROR.includes(SECRET));
+  assert.deepEqual(parseToolArgsJson(""), { ok: true, value: {} });
+  assert.deepEqual(parseToolArgsJson(undefined), { ok: true, value: {} });
+  assert.deepEqual(parseToolArgsJson('{"a":1}'), { ok: true, value: { a: 1 } });
+});
+
+test("키가 아주 많은 객체도 상한에서 바로 멈춘다(값 배열을 만들지 않음)", () => {
+  const obj = {};
+  for (let i = 0; i < MAX_TOOL_ARG_ENTRIES + 5; i++) obj[`k${i}`] = { nested: 1 };
+  assert.match(toolArgSizeError(z.object({ values: z.record(z.string(), z.any()) }), { values: obj }), /^인자가 너무 큽니다/);
+  const proto = Object.create({ inherited: 1 });
+  proto.own = 1;
+  assert.equal(toolArgSizeError(z.object({}).passthrough(), proto), null);
 });
 
 test("길이가 정해진 배열(.length())과 안쪽 배열·optional·refine 감싸기도 본다", () => {

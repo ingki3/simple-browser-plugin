@@ -47,6 +47,7 @@ import { DONE, STALE, logToolFail, type RecordRun, type ToolCallContext } from "
 import { rememberPage, scheduleRepeat, type SpecialToolDeps } from "./specialTools";
 import { finishHandoff, handOff, type HandedOff, type HandoffDeps } from "./handoffFlow";
 import { ConversationGrants } from "./grants";
+import { TOOL_ARGS_JSON_ERROR, parseToolArgsJson } from "@/lib/toolArgBounds";
 
 import { isManualSite } from "@/lib/manualSites";
 import { decideApproval, withoutChatGrant, type ApprovalDecision } from "@/lib/approvalDecision";
@@ -1250,7 +1251,10 @@ export class ChatAgent {
 
     let parsedArgs: unknown;
     try {
-      parsedArgs = parseToolArgs(toolName, JSON.parse(fc.function.arguments || "{}"));
+      // JSON 문법 오류 글에는 인자 원문 일부가 들어가므로 고정 문구로 바꾼다(#43, #334).
+      const raw = parseToolArgsJson(fc.function.arguments);
+      if (!raw.ok) throw new Error(`도구 '${toolName}' 인자 검증 실패: ${TOOL_ARGS_JSON_ERROR}`);
+      parsedArgs = parseToolArgs(toolName, raw.value);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       logToolFail(toolName, msg);
