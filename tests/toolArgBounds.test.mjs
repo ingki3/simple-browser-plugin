@@ -59,7 +59,7 @@ test("백만 개짜리 잘못된 배열은 zod를 부르지 않고 거절한다(
   };
   const r = safeParseToolArgs(schema, { urls: Array(1_000_000).fill(0) });
   assert.equal(r.ok, false);
-  assert.match(r.error, /^인자가 너무 큽니다/);
+  assert.equal(r.error, "'urls' 목록 항목이 너무 많습니다(최대 200개). 나눠서 다시 호출하세요.");
   assert.ok(r.error.length < 200);
   assert.equal(calls, 0);
   assert.equal(safeParseToolArgs(schema, { urls: ["https://a.example"] }).ok, true);
@@ -100,11 +100,10 @@ test("withMaxKeys 상한은 키를 세다 넘는 순간 멈춘다(값을 읽지 
     });
   }
   const schema = z.object({ values: withMaxKeys(z.record(z.string(), z.string()), 10, "많음") }).strict();
-  // 전체 개수 검사는 값 몇 개만 읽고(객체 아닌 값은 쌓지 않음) 상한 안이라 통과한다. record 검사는 11번째 키에서 멈춘다.
+  // 스키마 상한을 먼저 보므로 값은 10개만 읽고 11번째 키에서 멈춘다.
   reads = 0;
   assert.equal(toolArgSizeError(schema, { values }), "많음");
-  // 전체 개수 검사 50,000번 + record 검사 10번(예전 방식이면 record에서 50,000번 더).
-  assert.equal(reads, 50_000 + 10);
+  assert.equal(reads, 10);
 });
 
 test("키가 아주 많은 객체도 상한에서 바로 멈춘다(값 배열을 만들지 않음)", () => {

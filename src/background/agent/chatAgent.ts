@@ -47,7 +47,7 @@ import { DONE, STALE, logToolFail, type RecordRun, type ToolCallContext } from "
 import { rememberPage, scheduleRepeat, type SpecialToolDeps } from "./specialTools";
 import { finishHandoff, handOff, type HandedOff, type HandoffDeps } from "./handoffFlow";
 import { ConversationGrants } from "./grants";
-import { TOOL_ARGS_JSON_ERROR, UNREGISTERED_TOOL_ERROR, isRegisteredName, parseToolArgsJson } from "@/lib/toolArgBounds";
+import { TOOL_ARGS_JSON_ERROR, UNREGISTERED_TOOL_ERROR, UNREGISTERED_TOOL_ID, isRegisteredName, parseToolArgsJson } from "@/lib/toolArgBounds";
 import { toolArgsSchemas } from "@/lib/schemas";
 
 import { isManualSite } from "@/lib/manualSites";
@@ -1252,8 +1252,13 @@ export class ChatAgent {
 
     // 등록되지 않은 이름은 인자를 읽기 전에 고정 문구로 실패시킨다(이름은 모델이 준 글자라 오류 글·로그에 넣지 않음, #43·#334).
     if (!isRegisteredName(toolArgsSchemas, toolName)) {
+      // 패널 줄·기록의 name은 제공자와 호출을 짝짓는 값이라 그대로 두고, 헛돌기 감지 기록(그 이름이 hop:spin 로그로 감)에는
+      // 고정 식별자를 쓴다.
       debugLog("tool:result", "unregistered tool fail");
-      failCall(UNREGISTERED_TOOL_ERROR, "unregistered");
+      this.send({ kind: "tool_result", callId, toolName, ok: false, summary: UNREGISTERED_TOOL_ERROR });
+      this.history.push({ role: "tool", tool_call_id: modelCallId, name: toolName, content: this.toolContent(turnTab, { error: UNREGISTERED_TOOL_ERROR }) });
+      this.noteRebases(callId);
+      record(UNREGISTERED_TOOL_ID, "", false, `error:${UNREGISTERED_TOOL_ERROR}`, UNREGISTERED_TOOL_ERROR);
       return true;
     }
 

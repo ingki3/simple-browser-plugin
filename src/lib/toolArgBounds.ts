@@ -69,8 +69,11 @@ function stringOver(def: AnyDef, v: string, path: string): string | null {
 
 // 스키마에 적힌 상한(배열 .max()·.length(), 문자열 .max()·.length(), withMaxKeys)을 원소·값을 보기 전에 맞춘다.
 // 상한을 맞춘 목록만 원소로 내려간다. 경로에는 스키마의 키 이름만 넣는다(배열 순번·record 키는 넣지 않는다).
-// 고정 문구 또는 스키마에 적힌 문구만 돌려준다(값 없음).
+// 고정 문구 또는 스키마에 적힌 문구만 돌려준다(값 없음). 이 걸음도 원소+키 합계 상한(MAX_TOOL_ARG_ENTRIES)을 같이 세어
+// 스키마 상한(record 키 개수 등)이 있는 곳은 그 상한에서, 없는 곳은 합계 상한에서 바로 멈춘다.
 function declaredOver(schema: z.ZodTypeAny, value: unknown): string | null {
+  let count = 0;
+  const over = (n: number) => (count += n) > MAX_TOOL_ARG_ENTRIES;
   const stack: Array<{ schema: z.ZodTypeAny; value: unknown; path: string }> = [{ schema, value, path: "" }];
   while (stack.length) {
     const { schema: s, value: v, path } = stack.pop()!;
@@ -92,6 +95,7 @@ function declaredOver(schema: z.ZodTypeAny, value: unknown): string | null {
         const shape = (s as z.AnyZodObject).shape as Record<string, z.ZodTypeAny>;
         for (const key of Object.keys(shape)) {
           if (Object.prototype.hasOwnProperty.call(v, key)) {
+            if (over(1)) return TOO_MANY_ENTRIES;
             stack.push({ schema: shape[key], value: v[key], path: path ? `${path}.${key}` : key });
           }
         }
@@ -106,6 +110,7 @@ function declaredOver(schema: z.ZodTypeAny, value: unknown): string | null {
             return bound.message ?? `${where(path)}목록 항목이 너무 많습니다(최대 ${bound.value}개). 나눠서 다시 호출하세요.`;
           }
         }
+        if (over(v.length)) return TOO_MANY_ENTRIES;
         for (const item of v) stack.push({ schema: def.type as z.ZodTypeAny, value: item, path });
         break;
       }
@@ -117,6 +122,7 @@ function declaredOver(schema: z.ZodTypeAny, value: unknown): string | null {
         for (const key in v) {
           if (!Object.prototype.hasOwnProperty.call(v, key)) continue;
           if (cap && ++keys > cap.max) return cap.message;
+          if (over(1)) return TOO_MANY_ENTRIES;
           stack.push({ schema: def.valueType as z.ZodTypeAny, value: v[key], path });
         }
         break;
@@ -136,8 +142,10 @@ function declaredOver(schema: z.ZodTypeAny, value: unknown): string | null {
 
 // zod 검사 전에 부르는 크기 검사. 넘으면 고정 오류 글(값 없음), 아니면 null.
 export function toolArgSizeError(schema: z.ZodTypeAny, value: unknown): string | null {
-  if (countExceeds(value, MAX_TOOL_ARG_ENTRIES)) return TOO_MANY_ENTRIES;
-  return declaredOver(schema, value);
+  // 스키마 상한을 먼저 본다(상한에서 바로 멈춤). 그 뒤 스키마가 걷지 않는 부분(알 수 없는 키 등)까지 합계를 센다.
+  const declared = declaredOver(schema, value);
+  if (declared) return declared;
+  return countExceeds(value, MAX_TOOL_ARG_ENTRIES) ? TOO_MANY_ENTRIES : null;
 }
 
 // 문제의 경로를 스키마를 따라 글로 만든다. 스키마의 키 이름과 배열 순번만 남기고, record 키·알 수 없는 키는 *로 바꾼다.
@@ -203,6 +211,8 @@ export function toolArgIssueText(schema: z.ZodTypeAny, error: z.ZodError): strin
 
 // 모델이 준 도구 이름이 표에 등록된 이름인지(상속 속성 제외). 아니면 이름을 오류 글·로그에 넣지 않고 고정 문구로 실패시킨다.
 export const UNREGISTERED_TOOL_ERROR = "등록되지 않은 도구입니다. 도구 선언에 있는 이름만 쓰세요.";
+// 등록되지 않은 호출을 실행 기록(헛돌기 감지·로그)에 남길 때 쓰는 고정 식별자(모델이 준 이름 대신).
+export const UNREGISTERED_TOOL_ID = "(unregistered)";
 export function isRegisteredName(table: object, name: unknown): boolean {
   return typeof name === "string" && Object.prototype.hasOwnProperty.call(table, name);
 }
