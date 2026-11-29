@@ -267,6 +267,8 @@ export async function sendKakaoParts(parts: readonly string[], signal: AbortSign
         if (signal.aborted) return { sent, outcome: "aborted" };
         t = await deps.token();
         if (!t.ok) return { sent, outcome: t.why };
+        // 토큰을 다시 읽는 사이 멈췄으면 이 조각은 다시 요청하지 않는다(요청 전이라 갔는지 모를 일이 아니다 — #336 리뷰).
+        if (signal.aborted) return { sent, outcome: "aborted" };
         r = await post(t.token, t.linkUrl, part);
         if (r === "unauthorized") {
           await deps.markNeedsLogin();

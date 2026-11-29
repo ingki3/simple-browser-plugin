@@ -239,6 +239,23 @@ function partStore(replies, { refreshResult = "ok" } = {}) {
   return { st, deps };
 }
 
+test("조각 보내기: 401 뒤 토큰을 다시 읽는 사이 멈추면 그 조각은 다시 요청하지 않고 aborted(갔는지 모름이 아님, #336)", async () => {
+  const { st, deps } = partStore(["ok", "unauthorized"]);
+  const ac = new AbortController();
+  let reads = 0;
+  const token = deps.token;
+  deps.token = async () => {
+    const t = await token();
+    // 셋째 읽기 = 갱신 뒤 다시 읽기. 그 사이 멈춘다.
+    if (++reads === 3) ac.abort();
+    return t;
+  };
+  const r = await sendKakaoParts(["a", "b", "c"], ac.signal, deps);
+  assert.deepEqual(r, { sent: 1, outcome: "aborted" });
+  assert.deepEqual(st.posts.map((p) => p.part), ["a", "b"], "갱신 뒤 b를 다시 요청하지 않는다");
+  assert.equal(kakaoSendErrorText(r.outcome, r.sent), "중단되어 보내기를 멈췄습니다. 앞의 1개 메시지는 이미 갔습니다.");
+});
+
 test("조각 보내기: 둘째 조각 401 → 한 번 갱신 → 그 조각 재시도 → 셋째 조각은 새 토큰", async () => {
   const { st, deps } = partStore(["ok", "unauthorized", "ok", "ok"]);
   const r = await sendKakaoParts(["a", "b", "c"], new AbortController().signal, deps);

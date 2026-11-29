@@ -162,7 +162,7 @@ export function useChatSession() {
           if (s.messages.some((m) => m.type === "tool_pending" && m.callId === msg.callId && m.resolved === null)) {
             s.resolveToolPending(msg.callId, msg.ok ? "approved" : "cancelled");
           }
-          (msg.late === true ? s.addLateToolResult : s.addToolResult)({
+          s.addToolResult({
             id: `r${msg.callId}`,
             type: "tool_result",
             callId: msg.callId,

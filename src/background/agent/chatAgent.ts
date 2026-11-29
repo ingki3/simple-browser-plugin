@@ -172,9 +172,10 @@ export class ChatAgent {
   private currentTurn = 0;
   // 실행 중인 send_to_kakao 호출(#336 — 한 번에 하나, runAuthorized가 실행 동안만 둔다).
   private activeKakaoCall: string | null = null;
-  // 패널에서 멈출 때 실행 중이던 send_to_kakao 호출 → 멈춘 패널 대화 id(stopByUser). 그 호출이 끝나면(reportAfterStop) 지운다 —
-  // 기다리는 호출만 들고 있으므로 다른 요청을 몇 번 멈춰도 밀려나지 않는다. 패널 멈춤이 아닌 abort(새 대화·연결 끊김·작업 전환)가 모두 지운다.
-  private stoppedKakaoCalls = new Map<string, string>();
+  // 패널에서 멈출 때 실행 중이던 send_to_kakao 호출과 멈춘 패널 대화 id(stopByUser). 그 호출이 끝나면(reportAfterStop) 지운다.
+  // 같은 대화의 다음 요청이 시작되면(runUserTurn) 지운다 — 늦은 줄이 다음 요청의 답·결과 사이에 끼지 않게(#336 재계획, 범위 축소).
+  // 패널 멈춤이 아닌 abort(새 대화·연결 끊김·작업 전환)도 지운다.
+  private stoppedKakao: { callId: string; conversationId: string } | null = null;
   // 토큰 사용량(#126): 턴마다의 합계(턴 번호 → 합계, 그 턴이 끝날 때 남기고 지움)와 대화 누계. 누계는 기록을 비울 때 새 객체로
   // 바꾼다 — 끝나지 않은 옛 턴은 시작할 때 붙잡은 옛 누계에 더한다.
   private turnUsage = new Map<number, { total: UsageTotal; conversation: UsageTotal | null; start: number }>();
@@ -337,16 +338,15 @@ export class ChatAgent {
 
   // 패널의 멈춤 버튼(abort_stream). conversationId: 멈춘 패널 대화(이 대화 객체의 대화일 때만 — index.ts가 확인). 그때 카카오 보내기가
   // 실행 중이었으면 그 호출을 기억해 두고, 멈춘 뒤에 끝나면 결과 줄(이미 간 조각 수)만 그 대화 id를 붙여 패널에 남긴다(#336, reportAfterStop).
-  // 대화 id가 없으면 남기지 않는다(보수적). 다른 중단(새 대화·연결 끊김·작업 전환)은 abort가 기억을 지운다.
+  // 대화 id가 없으면 남기지 않는다(보수적). 다음 요청이 시작되거나 다른 중단(새 대화·연결 끊김·작업 전환)이 오면 기억을 지운다.
   stopByUser(conversationId: string | null): void {
-    const stopped = new Map(this.stoppedKakaoCalls);
-    if (this.activeKakaoCall && conversationId) stopped.set(this.activeKakaoCall, conversationId);
+    const stopped = this.activeKakaoCall && conversationId ? { callId: this.activeKakaoCall, conversationId } : this.stoppedKakao;
     this.abort();
-    this.stoppedKakaoCalls = stopped;
+    this.stoppedKakao = stopped;
   }
 
   abort(): void {
-    this.stoppedKakaoCalls = new Map();
+    this.stoppedKakao = null;
     this.currentTurn += 1;
     this.cancelInFlight();
     this.stopTranslations();
@@ -763,6 +763,8 @@ export class ChatAgent {
   private async runUserTurn(userText: string, opts: TurnOpts = {}): Promise<void> {
     // 이전 턴이 아직 돌고 있으면 끊는다. 백그라운드 번역은 대화가 이어지는 동안 유지한다.
     this.cancelInFlight();
+    // 멈춘 앞 요청의 카카오 보내기가 아직 안 끝났으면 그 결과 줄은 보이지 않는다(#336 — 이 요청의 답·결과 사이에 끼지 않게).
+    this.stoppedKakao = null;
     const turn = ++this.currentTurn;
     this.turnApprover = this.remote ? (opts.approver ?? null) : null;
     // 원격 대화의 작업 맡기기는 요청 하나 동안만(사용자가 진행을 보고 있지 않으므로 같은 대화의 다음 요청은 다시 묻는다).
@@ -2000,13 +2002,12 @@ export class ChatAgent {
 
   // 패널에서 멈춘 뒤에 끝난 카카오 보내기(#336): 몇 개가 이미 갔는지(또는 다 갔는지·갔는지 모르는지) 사용자가 알 수 있게 결과 줄만
   // 패널에 보낸다. 턴은 이미 끝났으므로 기록·모델에는 넣지 않는다(다른 늦은 결과와 같다). 문구는 kakaoSendErrorText·실행 요약의 고정 문구다
-  // (보낸 글·응답 원문·토큰 없음). 패널 멈춤이 아닌 중단(새 대화·연결 끊김)이면 stoppedKakaoCalls가 지워져 보내지 않는다.
-  // 앞 요청의 결과임을 문구 앞에 적는다(그 사이 시작한 다음 요청의 결과로 오인하지 않게). late·conversationId: 패널은 멈춘 대화가
-  // 지금 대화일 때만 보이고, 다음 요청의 답이 스트리밍 중이면 그 답을 가르지 않게 답 앞에 넣는다.
+  // (보낸 글·응답 원문·토큰 없음). 다음 요청이 시작됐거나 패널 멈춤이 아닌 중단(새 대화·연결 끊김)이면 stoppedKakao가 지워져 보내지 않는다.
+  // late·conversationId: 패널은 멈춘 대화가 지금 대화일 때만 보인다(대화를 바꾸는 사이 도착한 줄은 버린다).
   private reportAfterStop(callId: string, ok: boolean, summary: string): void {
-    const conversationId = this.stoppedKakaoCalls.get(callId);
-    if (conversationId === undefined) return;
-    this.stoppedKakaoCalls.delete(callId);
+    if (this.stoppedKakao?.callId !== callId) return;
+    const { conversationId } = this.stoppedKakao;
+    this.stoppedKakao = null;
     debugLog("tool:result_after_stop", `send_to_kakao ${ok ? "ok" : "fail"}`);
     this.send({ kind: "tool_result", callId, toolName: "send_to_kakao", ok, summary: `앞서 멈춘 요청의 카카오톡 보내기 · ${summary}`, late: true, conversationId });
   }
