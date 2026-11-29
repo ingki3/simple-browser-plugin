@@ -1322,6 +1322,63 @@ test("G19 해제 도중 서비스 워커 재시작·오프라인·저장 실패"
     await auth.googleFetch("/v4/x");
     assert.equal(c.fetch.length, 1, "(머) 브라우저를 다시 켜도 연결된 채다");
   }
+  // (버) 표시를 읽는 사이 Chrome 프로필의 로그인 상태가 바뀌면 토큰을 받지 않고 첫 요청도 보내지 않는다.
+  {
+    const local = new Map();
+    const read = gate();
+    let first = true;
+    const c = install({
+      local,
+      localGet: async (key) => {
+        if (first) {
+          first = false;
+          await read.promise;
+        }
+        return {};
+      },
+    });
+    const req = rejectsWith(auth.googleFetch("/v4/x", { method: "PUT", body: "{}" }), CHANGED);
+    await tick();
+    c.signInChanged();
+    read.open();
+    await req;
+    assert.deepEqual(c.getAuthToken, [], "(버) 토큰을 받지 않는다");
+    assert.equal(c.fetch.length, 0, "(버) 쓰기 0회");
+  }
+  // (서) 앞 워커가 풀어 둔 세대는 막지 않는다: 이 워커의 한 탭이 새 세대를 푼 뒤, 다른 탭의 기록이 저장 중이어도 요청을 보낸다.
+  {
+    auth.resetGoogleAuthMemoryForTest();
+    const local = new Map([[MARK_KEY, 2], [RECON_PREFIX + 2, 1]]);
+    const session = new Map([[MARK_KEY, 8]]);
+    const hold = gate();
+    const cb = install({ local, session, reconnectSetHold: hold.promise });
+    const slow = auth.connectGoogle();
+    for (let i = 0; i < 50 && !cb.order.includes("reconnectSet"); i++) await tick();
+    const ca = install({ local, session });
+    await auth.connectGoogle();
+    await auth.googleFetch("/v4/x");
+    assert.equal(apiCalls(ca).length, 1, "(서) 앞 워커가 푼 세대 때문에 막지 않는다");
+    hold.open();
+    await slow;
+  }
+  // (어) 해제 세대 번호는 시각과 무관한 정수다(시각이 같아도 해제마다 다르다).
+  {
+    const realNow = Date.now;
+    Date.now = () => 1_700_000_000_000;
+    try {
+      const ids = [];
+      for (let i = 0; i < 3; i++) {
+        const local = new Map();
+        install({ local });
+        await auth.clearGoogleToken();
+        ids.push(local.get(MARK_KEY));
+      }
+      assert.equal(ids.every((v) => Number.isSafeInteger(v)), true, "(어) 안전한 정수");
+      assert.equal(new Set(ids).size, 3, "(어) 같은 시각에도 서로 다르다");
+    } finally {
+      Date.now = realNow;
+    }
+  }
   // (아) 연결 때 기록을 남기지 못하면(실패를 알림) 이 워커에서는 저장소와 관계없이 계속 막는다.
   {
     install({ local: new Map([[MARK_KEY, 1]]), reconnectSetFails: true });

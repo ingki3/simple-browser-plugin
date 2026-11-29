@@ -91,14 +91,21 @@ export async function connectGoogle(): Promise<{ ok: true }> {
     if (stale()) throw new Error(CONNECT_STALE);
     if (seen.unresolved.length > 0) {
       // 막힌 상태를 푸는 기록이다. 기록 전에 올려, 막힌 상태에서 시작해 표시를 읽고 있던 요청이 이 연결로 풀리지 않게 한다.
-      // 기록이 반영되기 전·도중에 시작한 요청도 막힌 상태에서 시작한 것이다(reconnecting이 0보다 크면 보내지 않는다).
+      // 기록이 반영되기 전·도중에 시작한 요청도 막힌 상태에서 시작한 것이다(그 번호가 저장 중이면 보내지 않는다).
       reconnectSeq += 1;
-      reconnecting += 1;
+      for (const id of seen.unresolved) {
+        resolvingSince.set(id, reconnectSeq);
+        pendingResolve.set(id, (pendingResolve.get(id) ?? 0) + 1);
+      }
       let ok: boolean;
       try {
         ok = await saveReconnected(seen.unresolved);
       } finally {
-        reconnecting -= 1;
+        for (const id of seen.unresolved) {
+          const n = (pendingResolve.get(id) ?? 1) - 1;
+          if (n > 0) pendingResolve.set(id, n);
+          else pendingResolve.delete(id);
+        }
       }
       // 기록을 기다리는 사이 해제가 시작됐으면(성공·실패 모두) 이 연결은 지금 상태를 바꾸지 않고 바뀌었다고 알린다.
       if (stale()) throw new Error(CONNECT_STALE);
@@ -168,11 +175,13 @@ const reconnectedKey = (id: number) => `googleReconnected:${id}`;
 // 표시를 저장하지 못한 해제, 또는 기록하지 못한 연결이 이 워커에 있었다(메모리). 다시 연결해 기록할 때까지 이 워커에서는 보내지 않는다.
 // 저장소 쓰기 실패와 워커·브라우저 재시작이 겹치면 막지 못한다(실패를 알리고 다시 누르게 한다 — docs/security.md).
 let disconnectUnsaved = false;
-let lastMarkId = 0;
 // 막힌 해제 세대를 연결이 풀기 시작한 횟수(메모리). 요청이 시작할 때와 표시를 읽은 뒤가 다르면, 막힌 상태에서 시작한 요청일 수 있어 보내지 않는다.
 let reconnectSeq = 0;
-// 막힌 해제 세대를 푸는 기록을 저장하는 중인 연결의 수(메모리).
-let reconnecting = 0;
+// 이 워커의 연결이 막힌 세대 번호를 풀기 시작한 순번(번호 → reconnectSeq)과, 그 번호를 푸는 기록을 저장 중인 연결의 수(메모리).
+// 요청은 자기가 시작한 뒤에 이 워커가 풀기 시작한 번호, 또는 시작할 때 저장 중이던(아직 풀리지 않은) 번호로 읽힌 상태를 믿지 않는다.
+// 앞 워커가 풀어 둔 번호는 여기에 없으므로 막지 않는다.
+const resolvingSince = new Map<number, number>();
+const pendingResolve = new Map<number, number>();
 // 이 워커에서 연결이 푼 해제 세대 번호들(메모리). 요청이 시작할 때 이미 풀린 세대였는지 가린다(다른 설정 탭의 기록이 아직 저장 중이어도
 // 이미 풀린 세대에서 시작한 요청은 막지 않는다).
 const resolvedHere = new Set<number>();
@@ -181,7 +190,8 @@ const resolvedHere = new Set<number>();
 export function resetGoogleAuthMemoryForTest(): void {
   disconnectUnsaved = false;
   reconnectSeq = 0;
-  reconnecting = 0;
+  resolvingSince.clear();
+  pendingResolve.clear();
   resolvedHere.clear();
 }
 
@@ -208,11 +218,16 @@ async function writeMarks(obj: Record<string, number>, none: boolean): Promise<b
   return results[0] === true;
 }
 
+function randomMarkId(): number {
+  const a = new Uint32Array(2);
+  crypto.getRandomValues(a);
+  return (a[0] & 0x1fffff) * 0x100000000 + a[1];
+}
+
 // 새 해제 세대 번호를 저장했으면(local) true. storage.set은 첫 기다림 전에 부른다.
 async function saveDisconnectedMark(): Promise<boolean> {
-  // 워커 안에서는 늘 커지고, 워커가 다시 떠도 시각과 무작위 소수로 이전 번호와 겹치지 않게 한다.
-  lastMarkId = Math.max(Date.now(), lastMarkId + 1);
-  return writeMarks({ [DISCONNECTED_KEY]: lastMarkId + Math.random() }, false);
+  // 시각과 무관한 무작위 정수(53비트)라 워커 재시작·시스템 시각 변경에도 이전 번호와 겹치지 않는다(저장 값은 숫자만).
+  return writeMarks({ [DISCONNECTED_KEY]: randomMarkId() }, false);
 }
 
 // 다시 연결했다는 기록(그 연결이 본 해제 번호들). local에만 쓴다 — 해제를 푸는 기록은 브라우저를 다시 켜도 남는 곳에 있어야 한다(session에만
@@ -421,9 +436,9 @@ export async function googleFetch(
   const startedDuringChange = authChanging > 0;
   const startedDisconnectSeq = disconnectSeq;
   const startedReconnectSeq = reconnectSeq;
-  // 막힌 세대를 푸는 기록이 저장 중일 때 시작했으면, 이미 풀린 세대(이 워커가 푼 마지막 세대)가 아닌 한 막힌 상태에서 시작한 것이다.
-  const startedDuringReconnect = reconnecting > 0;
+  // 시작할 때 이 워커가 이미 푼 번호와 푸는 기록을 저장 중이던 번호.
   const startedResolved = new Set(resolvedHere);
+  const startedPending = new Set(pendingResolve.keys());
   // 해제가 진행 중이거나 해제한 뒤 다시 연결하지 않았으면 토큰도 받지 않고 멈춘다(#335).
   if (disconnecting > 0) throw new Error(DISCONNECTING);
   if (disconnectUnsaved) throw new Error(DISCONNECTED);
@@ -438,9 +453,14 @@ export async function googleFetch(
   // 표시를 읽는 사이 이 워커에서 해제가 시작됐으면 그 안내가 맞다.
   if (marked && (disconnectSeq !== startedDisconnectSeq || disconnecting > 0)) throw new Error(DISCONNECTING);
   if (marked) throw new Error(DISCONNECTED);
+  // 표시를 읽는 사이 Chrome 프로필의 로그인 상태가 바뀌었으면 토큰을 받지 않는다(다른 계정의 토큰으로 첫 요청이 나가지 않게 — 표시 읽기 전에는
+  // 바로 토큰을 받았으므로, 이 기다림이 새로 만든 틈을 막는다).
+  if (signInSeq !== startedSignIn) throw new Error(CONNECTION_CHANGED);
   // 풀린 세대로 읽혔어도, 이 요청이 시작한 뒤(또는 기록 저장 중에) 연결이 그 세대를 풀었으면 막힌 상태에서 시작한 요청이다 — 뒤의 연결을
   // 소급하지 않는다. 요청이 시작할 때 이미 이 워커가 그 세대를 풀어 두었으면 상관없다.
-  if ((startedDuringReconnect || reconnectSeq !== startedReconnectSeq) && m.ids.some((id) => !startedResolved.has(id))) {
+  const resolvedAfterStart = (id: number) =>
+    !startedResolved.has(id) && (startedPending.has(id) || (resolvingSince.get(id) ?? 0) > startedReconnectSeq);
+  if (m.ids.some(resolvedAfterStart)) {
     throw new Error(DISCONNECTED);
   }
   const token = await getGoogleToken();
