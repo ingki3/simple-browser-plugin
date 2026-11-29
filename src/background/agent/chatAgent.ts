@@ -156,7 +156,7 @@ export class ChatAgent {
     return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
   })();
   private callSeq = 0;
-  // 등록되지 않은 도구 이름 → 이 대화 안의 순번(#334). 헛돌기 감지가 이름마다 따로 세게 하되, 기록·로그에는 순번만 쓴다.
+  // 등록되지 않은 도구 이름 → 이 턴 안의 순번(#334, 턴 시작에 비움). 헛돌기 감지가 이름마다 따로 세게 하되, 기록·로그에는 순번만 쓴다.
   private unregisteredIds = new Map<string, number>();
   private apiKey: string | null = null;
   private model: ModelId | null = null;
@@ -2069,6 +2069,8 @@ export class ChatAgent {
     let limit = maxToolHops;
     // 이번 요청에서 실행을 마친 도구 호출(헛돌기 판정과 이어 가기 카드의 요약).
     const runs: ToolRunRecord[] = [];
+    // 헛돌기 판정은 이 턴의 기록만 보므로 미등록 이름의 순번표도 턴마다 새로 시작한다(이름을 턴 뒤에 남기지 않음).
+    this.unregisteredIds.clear();
     const record: RecordRun = (tool, argsKey, ok, result, summary, extra = {}) => {
       runs.push({
         tool,
