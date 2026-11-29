@@ -83,15 +83,25 @@ export async function connectGoogle(): Promise<{ ok: true }> {
     // 이 연결이 무를 수 있는 해제는 시작할 때 본 해제(세대 번호) 하나뿐이다(카카오의 연결 세대와 같은 방식). 읽지 못하면 연결하지 않는다.
     const seen = await readMarks();
     if (!seen) throw new Error(CONNECT_MARK_UNREADABLE);
+    // 읽는 사이 해제가 시작됐으면 로그인 창을 열지 않는다.
+    const stale = () => disconnectSeq !== startedDisconnectSeq || disconnecting > 0;
+    if (stale()) throw new Error(CONNECT_STALE);
     await callGetAuthToken(true);
     // 로그인 창을 기다리는 사이 해제가 있었으면 무르지 않는다. 토큰은 Chrome에 남지만 요청은 막힌 채다.
-    if (disconnectSeq !== startedDisconnectSeq || disconnecting > 0) throw new Error(CONNECT_STALE);
-    if (seen.disconnected !== undefined && !(await saveReconnected(seen.disconnected))) {
-      disconnectUnsaved = true;
-      throw new Error(CONNECT_MARK_NOT_CLEARED);
+    if (stale()) throw new Error(CONNECT_STALE);
+    if (seen.disconnected !== undefined && !seen.reconnected) {
+      // 막힌 상태를 푸는 기록이다. 기록 전에 올려, 막힌 상태에서 시작해 표시를 읽고 있던 요청이 이 연결로 풀리지 않게 한다.
+      reconnectSeq += 1;
+      const ok = await saveReconnected(seen.disconnected);
+      // 기록을 기다리는 사이 해제가 시작됐으면(성공·실패 모두) 이 연결은 지금 상태를 바꾸지 않고 바뀌었다고 알린다.
+      if (stale()) throw new Error(CONNECT_STALE);
+      if (!ok) {
+        disconnectUnsaved = true;
+        throw new Error(CONNECT_MARK_NOT_CLEARED);
+      }
     }
-    // 기록을 기다리는 사이 시작한 해제는 새 세대 번호를 남기므로 이 기록으로 풀리지 않는다(메모리 값도 그 해제가 정한다).
-    if (disconnectSeq === startedDisconnectSeq) disconnectUnsaved = false;
+    if (stale()) throw new Error(CONNECT_STALE);
+    disconnectUnsaved = false;
   } finally {
     authChanging -= 1;
     bumpAuthVersion();
@@ -146,6 +156,8 @@ const reconnectedKey = (id: number) => `googleReconnected:${id}`;
 // 저장소 쓰기 실패와 워커·브라우저 재시작이 겹치면 막지 못한다(실패를 알리고 다시 누르게 한다 — docs/security.md).
 let disconnectUnsaved = false;
 let lastMarkId = 0;
+// 막힌 해제 세대를 연결이 풀기 시작한 횟수(메모리). 요청이 시작할 때와 표시를 읽은 뒤가 다르면, 막힌 상태에서 시작한 요청일 수 있어 보내지 않는다.
+let reconnectSeq = 0;
 
 function localArea(): chrome.storage.StorageArea | null {
   const area = chrome.storage?.local;
@@ -370,6 +382,7 @@ export async function googleFetch(
   const startedSeq = authChangeSeq;
   const startedDuringChange = authChanging > 0;
   const startedDisconnectSeq = disconnectSeq;
+  const startedReconnectSeq = reconnectSeq;
   // 해제가 진행 중이거나 해제한 뒤 다시 연결하지 않았으면 토큰도 받지 않고 멈춘다(#335).
   if (disconnecting > 0) throw new Error(DISCONNECTING);
   if (disconnectUnsaved) throw new Error(DISCONNECTED);
@@ -378,11 +391,11 @@ export async function googleFetch(
   const url = path.startsWith("https://")
     ? path
     : `https://www.googleapis.com${path}`;
-  if (await disconnectedMarked()) {
-    // 표시를 읽는 사이 이 워커에서 해제가 시작됐으면 그 안내가 맞다.
-    if (disconnectSeq !== startedDisconnectSeq || disconnecting > 0) throw new Error(DISCONNECTING);
-    throw new Error(DISCONNECTED);
-  }
+  const marked = await disconnectedMarked();
+  // 표시를 읽는 사이 이 워커에서 해제가 시작됐으면 그 안내가 맞다.
+  if (marked && (disconnectSeq !== startedDisconnectSeq || disconnecting > 0)) throw new Error(DISCONNECTING);
+  // 막혀 있었거나, 읽는 사이 연결이 막힌 세대를 풀기 시작했으면(이 요청은 막힌 상태에서 시작했을 수 있다 — 뒤의 연결을 소급하지 않는다) 보내지 않는다.
+  if (marked || reconnectSeq !== startedReconnectSeq) throw new Error(DISCONNECTED);
   const token = await getGoogleToken();
   // 토큰을 기다리는 사이 중단됐으면 처음부터 보내지 않는다.
   if (opts.signal?.aborted) throw new Error(ABORTED_BEFORE_SEND);
