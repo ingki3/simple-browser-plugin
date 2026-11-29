@@ -47,6 +47,8 @@ import { DONE, STALE, logToolFail, type RecordRun, type ToolCallContext } from "
 import { rememberPage, scheduleRepeat, type SpecialToolDeps } from "./specialTools";
 import { finishHandoff, handOff, type HandedOff, type HandoffDeps } from "./handoffFlow";
 import { ConversationGrants } from "./grants";
+import { TOOL_ARGS_JSON_ERROR, UNREGISTERED_TOOL_ERROR, UNREGISTERED_TOOL_ID, UNREGISTERED_TOOL_LABEL, isRegisteredName, parseToolArgsJson } from "@/lib/toolArgBounds";
+import { toolArgsSchemas } from "@/lib/schemas";
 
 import { isManualSite } from "@/lib/manualSites";
 import { decideApproval, withoutChatGrant, type ApprovalDecision } from "@/lib/approvalDecision";
@@ -144,6 +146,16 @@ export interface TurnExpect {
 type TurnOpts = { tabId?: number; site?: string; expect?: TurnExpect; approver?: RemoteApprover };
 // buildUserContent가 제안 턴의 대상이 바뀐 것을 알릴 때.
 const EXPECT_MISMATCH = Symbol("expect_mismatch");
+
+// 한 요청(턴) 안에서 세는 값. unregistered: 등록되지 않은 도구 이름 → 이 턴 안의 순번(#334, 기록·로그에는 순번만).
+type TurnReads = {
+  documents: number;
+  otherTabs: number;
+  telegramSends: number;
+  kakaoSends: number;
+  tabLinkReads: number;
+  unregistered?: Map<string, number>;
+};
 
 export class ChatAgent {
   private history: OpenRouterMessage[] = [];
@@ -1211,7 +1223,7 @@ export class ChatAgent {
     turn: number,
     turnTab: TurnTab,
     record: RecordRun,
-    reads: { documents: number; otherTabs: number; telegramSends: number; kakaoSends: number; tabLinkReads: number },
+    reads: TurnReads,
   ): Promise<boolean> {
     const toolName = fc.function.name as ToolName;
     // 경로 레시피(#297) 턴 제외 4·5번: 관측 전용이 아닌 호출은 "허락 없는 자동 실행"에서 카드 없이 실행됐을 때만(그림자 판정,
@@ -1231,7 +1243,7 @@ export class ChatAgent {
     turn: number,
     turnTab: TurnTab,
     record: RecordRun,
-    reads: { documents: number; otherTabs: number; telegramSends: number; kakaoSends: number; tabLinkReads: number },
+    reads: TurnReads,
     shadow: { auto: boolean },
   ): Promise<boolean> {
     const toolName = fc.function.name as ToolName;
@@ -1248,9 +1260,32 @@ export class ChatAgent {
       record(toolName, key, false, `error:${msg}`, msg, failCode ? { failCode } : {});
     };
 
+    // 등록되지 않은 이름은 인자를 읽기 전에 고정 문구로 실패시킨다(이름은 모델이 준 글자라 오류 글·로그에 넣지 않음, #43·#334).
+    if (!isRegisteredName(toolArgsSchemas, toolName)) {
+      // 대화 기록의 name은 제공자와 호출을 짝짓는 값이라 그대로 둔다. 패널(callId로 짝지음)에는 고정 이름을 보내고,
+      // 헛돌기 감지 기록(그 이름이 hop:spin 로그로 감)에는 고정 식별자를 쓴다. 이 갈래는 바로 끝나 다른 패널 이벤트가 없다.
+      debugLog("tool:result", "unregistered tool fail");
+      this.send({ kind: "tool_result", callId, toolName: UNREGISTERED_TOOL_LABEL as ToolName, ok: false, summary: UNREGISTERED_TOOL_ERROR });
+      this.history.push({ role: "tool", tool_call_id: modelCallId, name: toolName, content: this.toolContent(turnTab, { error: UNREGISTERED_TOOL_ERROR }) });
+      this.noteRebases(callId);
+      // 이름마다 순번을 주고 인자는 지문으로만 비교해, 이름·인자가 다른 호출을 같은 호출의 반복으로 보지 않게 한다.
+      // 순번표는 이 요청(턴)의 reads에 둔다 — 헛돌기 판정이 이 턴의 기록만 보고, 끝난 턴이 새 턴의 표를 건드리지 않게.
+      const ids = (reads.unregistered ??= new Map<string, number>());
+      let seq = ids.get(String(fc.function.name));
+      if (seq === undefined) {
+        seq = ids.size + 1;
+        ids.set(String(fc.function.name), seq);
+      }
+      record(`${UNREGISTERED_TOOL_ID} #${seq}`, fingerprint(fc.function.arguments ?? ""), false, `error:${UNREGISTERED_TOOL_ERROR}`, UNREGISTERED_TOOL_ERROR);
+      return true;
+    }
+
     let parsedArgs: unknown;
     try {
-      parsedArgs = parseToolArgs(toolName, JSON.parse(fc.function.arguments || "{}"));
+      // JSON 문법 오류 글에는 인자 원문 일부가 들어가므로 고정 문구로 바꾼다(#43, #334).
+      const raw = parseToolArgsJson(fc.function.arguments);
+      if (!raw.ok) throw new Error(`도구 '${toolName}' 인자 검증 실패: ${TOOL_ARGS_JSON_ERROR}`);
+      parsedArgs = parseToolArgs(toolName, raw.value);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       logToolFail(toolName, msg);
@@ -2057,7 +2092,7 @@ export class ChatAgent {
       });
     };
     // 승인 카드를 연달아 띄워 습관적으로 허용하게 만드는 것을 막는다.
-    const reads = { documents: 0, otherTabs: 0, telegramSends: 0, kakaoSends: 0, tabLinkReads: 0 };
+    const reads: TurnReads = { documents: 0, otherTabs: 0, telegramSends: 0, kakaoSends: 0, tabLinkReads: 0 };
     // 생각만 하다 응답 상한에 걸려 빈 답이 나오면 생각을 줄여 한 번 더 시도한다(턴마다 한 번).
     let lengthRetried = false;
     let lowReasoning = false;
