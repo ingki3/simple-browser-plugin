@@ -413,8 +413,10 @@ export function SettingsPage() {
     setGoogleBusy("disconnect");
     setGoogleError(null);
     try {
-      await chrome.runtime.sendMessage({ kind: "google_disconnect" });
+      const res = (await chrome.runtime.sendMessage({ kind: "google_disconnect" })) as { ok: boolean; error?: string } | undefined;
       await refreshGoogleStatus();
+      // 해제 상태를 저장하지 못했으면 알린다(#335 — 다시 눌러야 서비스 워커가 다시 떠도 막힌다).
+      if (res && !res.ok) setGoogleError(res.error ?? "알 수 없는 오류");
     } catch (err) {
       setGoogleError(err instanceof Error ? err.message : String(err));
     } finally {

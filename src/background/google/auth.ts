@@ -75,10 +75,14 @@ export async function connectGoogle(): Promise<{ ok: true }> {
   // 이 연결 시도와 겹친 요청은 401이어도 다시 보내지 않는다(로그인 창에서 다른 계정을 골랐을 수 있다).
   authChangeSeq += 1;
   authChanging += 1;
+  // 이 연결 시도가 시작된 뒤에 해제가 시작됐으면 이 연결로 해제 표시를 지우지 않는다(늦게 끝난 로그인 창이 해제를 무르지 않게, #335).
+  const startedDisconnectSeq = disconnectSeq;
   try {
     await callGetAuthToken(true);
-    // 다시 연결했으면 서비스 워커 재시작으로 끝나지 못한 해제 표시를 지운다(진행 중인 해제가 없을 때만 — 그 해제가 끝날 때 지운다).
-    if (disconnecting === 0) await clearDisconnectMark();
+    // 로그인 창을 기다리는 사이 해제가 있었으면(진행 중 포함) 이 연결로 해제를 무르지 않는다. 토큰은 Chrome에 남지만 요청은 막힌 채다.
+    if (disconnectSeq !== startedDisconnectSeq || disconnecting > 0) throw new Error(CONNECT_STALE);
+    if (!(await clearDisconnectedMark())) throw new Error(CONNECT_MARK_NOT_CLEARED);
+    disconnectUnsaved = false;
   } finally {
     authChanging -= 1;
     bumpAuthVersion();
@@ -86,6 +90,10 @@ export async function connectGoogle(): Promise<{ ok: true }> {
   debugLog("google:auth:ok");
   return { ok: true };
 }
+
+const CONNECT_STALE = "연결하는 사이 연결 해제가 있어 이 연결은 쓰지 않았습니다. 'Google 연결'을 다시 눌러 주세요.";
+const CONNECT_MARK_NOT_CLEARED = "Google 로그인은 됐지만 연결 해제 상태를 지우지 못했습니다. 'Google 연결'을 다시 눌러 주세요.";
+const DISCONNECT_MARK_NOT_SAVED = "연결 해제 상태를 저장하지 못했습니다. 설정에서 '연결 해제'를 다시 눌러 주세요.";
 
 export async function getGoogleToken(): Promise<string> {
   requireOauthConfigured();
@@ -108,46 +116,55 @@ export async function getGoogleToken(): Promise<string> {
 let authChangeSeq = 0;
 let authChanging = 0;
 
-// 연결 해제만 세는 값(#335). 위 값은 401 재시도에만 쓰고(연결도 센다), 이 값은 첫 전송에도 쓴다 — 해제가 시작된 뒤에 시작했거나
-// 토큰을 기다리는 사이 해제가 시작된 요청은 한 번도 보내지 않는다(카카오의 연결 세대와 같은 뜻: 해제가 시작되면 그 뒤 전송은 없다).
-// 연결은 넣지 않는다(확정 사항의 범위는 해제뿐 — 연결 중의 첫 전송은 지금처럼 나간다).
-// - disconnectSeq: 해제가 시작될 때마다 1 오른다. disconnecting: 진행 중인 해제의 수.
+// 연결 해제 세대(#335, 카카오의 연결 세대와 같은 뜻: 해제가 시작되면 다시 연결할 때까지 보내지 않는다). 위 값은 401 재시도에만 쓰고
+// (연결도 센다), 아래 값은 첫 전송에도 쓴다. 연결 시도는 첫 전송 검사에 넣지 않는다(확정 사항의 범위는 해제뿐).
+// - disconnectSeq: 해제가 시작될 때마다 1 오른다. 토큰을 기다리는 사이 시작한 해제를 잡는다. disconnecting: 진행 중인 해제의 수.
 let disconnectSeq = 0;
 let disconnecting = 0;
 
-// 해제 도중 서비스 워커가 내려가면 메모리 값이 사라진다. 그때를 위해 해제가 진행 중이라는 표시를 chrome.storage.session(메모리 전용,
-// 브라우저를 끄면 사라짐)에 둔다. 값은 시작 시각(숫자)뿐이다. 해제가 끝나거나 다시 연결하면 지운다. 표시가 남아 있으면(해제가 끝나지
-// 못함) 요청을 보내지 않고 설정에서 해제나 연결을 다시 하라고 안내한다.
-const DISCONNECT_MARK_KEY = "googleDisconnecting";
+// 해제했다는 표시. 해제를 시작할 때 chrome.storage.local에 남기고(값은 시각 숫자뿐), 그 해제가 시작된 뒤에 시작한 연결이 성공할 때만
+// 지운다. 저장하는 이유: 해제 도중 서비스 워커가 내려가면 메모리 값이 사라지고, 오프라인 등으로 원격 폐기를 확인하지 못하면 Chrome이
+// 조용히 새 토큰을 내줄 수 있다 — 그래도 사용자가 다시 연결할 때까지는 보내지 않는다. 브라우저를 다시 켜도 남는다.
+const DISCONNECTED_KEY = "googleDisconnected";
+// 표시를 저장하지 못한 해제가 이 워커에 있었다(메모리). 다시 연결할 때까지 이 워커에서는 보내지 않는다.
+let disconnectUnsaved = false;
 
-function sessionArea(): chrome.storage.StorageArea | null {
-  const area = (chrome.storage as { session?: chrome.storage.StorageArea } | undefined)?.session;
-  return area && typeof area.get === "function" && typeof area.set === "function" ? area : null;
+function localArea(): chrome.storage.StorageArea | null {
+  const area = chrome.storage?.local;
+  return area && typeof area.get === "function" && typeof area.set === "function" && typeof area.remove === "function" ? area : null;
 }
 
-async function setDisconnectMark(): Promise<void> {
-  try {
-    await sessionArea()?.set({ [DISCONNECT_MARK_KEY]: Date.now() });
-  } catch {
-    // 표시를 남기지 못해도 해제는 계속한다(같은 워커 안에서는 메모리 값이 막는다).
-  }
-}
-
-async function clearDisconnectMark(): Promise<void> {
-  try {
-    await sessionArea()?.remove(DISCONNECT_MARK_KEY);
-  } catch {
-    // 지우지 못하면 다음 해제·연결에서 다시 지운다.
-  }
-}
-
-// 끝나지 못한 해제 표시가 있는가. storage.session이 없으면(표시를 남길 수도 없다) false. 읽기가 실패하면 있다고 본다(보내지 않는 쪽).
-async function disconnectMarked(): Promise<boolean> {
-  const area = sessionArea();
+// 저장했으면 true.
+async function saveDisconnectedMark(): Promise<boolean> {
+  const area = localArea();
   if (!area) return false;
   try {
-    const got = await area.get(DISCONNECT_MARK_KEY);
-    return got?.[DISCONNECT_MARK_KEY] !== undefined;
+    await area.set({ [DISCONNECTED_KEY]: Date.now() });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// 지웠으면(또는 지울 저장소가 없으면) true.
+async function clearDisconnectedMark(): Promise<boolean> {
+  const area = localArea();
+  if (!area) return true;
+  try {
+    await area.remove(DISCONNECTED_KEY);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// 해제 표시가 있는가. 저장소가 없으면 false(표시를 남길 수도 없었다 — 메모리 값이 막는다). 읽기가 실패하면 있다고 본다(보내지 않는 쪽).
+async function disconnectedMarked(): Promise<boolean> {
+  const area = localArea();
+  if (!area) return false;
+  try {
+    const got = await area.get(DISCONNECTED_KEY);
+    return got?.[DISCONNECTED_KEY] !== undefined;
   } catch {
     return true;
   }
@@ -186,15 +203,20 @@ export async function clearGoogleToken(): Promise<void> {
   authChanging += 1;
   disconnectSeq += 1;
   disconnecting += 1;
+  let saved = false;
   try {
-    await setDisconnectMark();
+    saved = await saveDisconnectedMark();
+    // 표시를 저장하지 못해도 토큰은 지운다(사용자가 끊으려 한다). 이 워커에서는 메모리 값으로 막고, 끝난 뒤 실패를 알린다.
+    if (!saved) disconnectUnsaved = true;
     await clearGoogleTokenInner();
   } finally {
     authChanging -= 1;
     disconnecting -= 1;
-    // 겹친 해제가 남아 있으면 마지막 해제가 끝날 때 지운다.
-    if (disconnecting === 0) await clearDisconnectMark();
     bumpAuthVersion();
+  }
+  if (!saved) {
+    debugLog("google:disconnect:mark_unsaved", undefined, "warn");
+    throw new Error(DISCONNECT_MARK_NOT_SAVED);
   }
 }
 
@@ -259,7 +281,7 @@ const UNREADABLE = "Google 응답을 읽지 못했습니다. 쓰기 요청이었
 const REAUTH = "Google 인증이 만료됐습니다. 설정에서 'Google 연결'을 다시 눌러 주세요.";
 const CONNECTION_CHANGED = "Google 연결이 바뀌어 멈췄습니다. 다시 시도하세요.";
 const DISCONNECTING = "Google 연결을 끊는 중이라 보내지 않았습니다.";
-const DISCONNECT_UNFINISHED = "Google 연결 해제가 끝나지 않아 보내지 않았습니다. 설정에서 '연결 해제'나 'Google 연결'을 다시 눌러 주세요.";
+const DISCONNECTED = "Google 연결을 해제해 보내지 않았습니다. 다시 쓰려면 설정에서 'Google 연결'을 눌러 주세요.";
 const ABORTED_BEFORE_SEND = "중단되어 보내지 않았습니다.";
 const ABORTED_BEFORE_RETRY = "중단되어 다시 보내지 않았습니다.";
 
@@ -316,18 +338,18 @@ export async function googleFetch(
   const startedSeq = authChangeSeq;
   const startedDuringChange = authChanging > 0;
   const startedDisconnectSeq = disconnectSeq;
-  // 해제가 진행 중이면 토큰도 받지 않고 멈춘다(#335).
+  // 해제가 진행 중이거나 해제한 뒤 다시 연결하지 않았으면 토큰도 받지 않고 멈춘다(#335).
   if (disconnecting > 0) throw new Error(DISCONNECTING);
+  if (disconnectUnsaved) throw new Error(DISCONNECTED);
   const signInWatched = watchSignIn();
   const startedSignIn = signInSeq;
   const url = path.startsWith("https://")
     ? path
     : `https://www.googleapis.com${path}`;
-  // 서비스 워커가 다시 뜨기 전에 시작한 해제가 끝나지 못했으면 보내지 않는다.
-  if (await disconnectMarked()) {
+  if (await disconnectedMarked()) {
     // 표시를 읽는 사이 이 워커에서 해제가 시작됐으면 그 안내가 맞다.
     if (disconnectSeq !== startedDisconnectSeq || disconnecting > 0) throw new Error(DISCONNECTING);
-    throw new Error(DISCONNECT_UNFINISHED);
+    throw new Error(DISCONNECTED);
   }
   const token = await getGoogleToken();
   // 토큰을 기다리는 사이 중단됐으면 처음부터 보내지 않는다.
