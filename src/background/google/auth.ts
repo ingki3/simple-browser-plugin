@@ -91,13 +91,25 @@ export async function connectGoogle(): Promise<{ ok: true }> {
     if (stale()) throw new Error(CONNECT_STALE);
     if (seen.disconnected !== undefined && !seen.reconnected) {
       // 막힌 상태를 푸는 기록이다. 기록 전에 올려, 막힌 상태에서 시작해 표시를 읽고 있던 요청이 이 연결로 풀리지 않게 한다.
+      // 기록이 반영되기 전·도중에 시작한 요청도 막힌 상태에서 시작한 것이다(reconnecting이 0보다 크면 보내지 않는다).
       reconnectSeq += 1;
-      const ok = await saveReconnected(seen.disconnected);
+      reconnecting += 1;
+      let ok: boolean;
+      try {
+        ok = await saveReconnected(seen.disconnected);
+      } finally {
+        reconnecting -= 1;
+      }
       // 기록을 기다리는 사이 해제가 시작됐으면(성공·실패 모두) 이 연결은 지금 상태를 바꾸지 않고 바뀌었다고 알린다.
       if (stale()) throw new Error(CONNECT_STALE);
       if (!ok) {
-        disconnectUnsaved = true;
-        throw new Error(CONNECT_MARK_NOT_CLEARED);
+        // 같은 세대를 다른 연결이 이미 풀었으면(설정 탭 두 곳에서 겹침) 이 실패로 다시 막지 않는다.
+        const now = await readMarks();
+        if (stale()) throw new Error(CONNECT_STALE);
+        if (!now || (now.disconnected !== undefined && !now.reconnected)) {
+          disconnectUnsaved = true;
+          throw new Error(CONNECT_MARK_NOT_CLEARED);
+        }
       }
     }
     if (stale()) throw new Error(CONNECT_STALE);
@@ -158,6 +170,8 @@ let disconnectUnsaved = false;
 let lastMarkId = 0;
 // 막힌 해제 세대를 연결이 풀기 시작한 횟수(메모리). 요청이 시작할 때와 표시를 읽은 뒤가 다르면, 막힌 상태에서 시작한 요청일 수 있어 보내지 않는다.
 let reconnectSeq = 0;
+// 막힌 해제 세대를 푸는 기록을 저장하는 중인 연결의 수(메모리).
+let reconnecting = 0;
 
 function localArea(): chrome.storage.StorageArea | null {
   const area = chrome.storage?.local;
@@ -385,7 +399,8 @@ export async function googleFetch(
   const startedReconnectSeq = reconnectSeq;
   // 해제가 진행 중이거나 해제한 뒤 다시 연결하지 않았으면 토큰도 받지 않고 멈춘다(#335).
   if (disconnecting > 0) throw new Error(DISCONNECTING);
-  if (disconnectUnsaved) throw new Error(DISCONNECTED);
+  // 막힌 세대를 푸는 기록이 아직 저장 중이면 이 요청은 막힌 상태에서 시작한 것이다.
+  if (disconnectUnsaved || reconnecting > 0) throw new Error(DISCONNECTED);
   const signInWatched = watchSignIn();
   const startedSignIn = signInSeq;
   const url = path.startsWith("https://")

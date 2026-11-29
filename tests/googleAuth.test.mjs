@@ -1187,6 +1187,54 @@ test("G19 해제 도중 서비스 워커 재시작·오프라인·저장 실패"
     install({ local });
     await auth.connectGoogle();
   }
+  // (파) 다시 연결 기록을 저장하는 도중에 시작한 요청은 막힌 상태에서 시작한 것이라 보내지 않는다.
+  {
+    const local = new Map([[MARK_KEY, 1]]);
+    const hold = gate();
+    const read = gate();
+    let holdNextRead = false;
+    const c = install({
+      local,
+      reconnectSetHold: hold.promise,
+      // 요청의 표시 읽기는 기록이 반영된 뒤로 미룬다(읽을 때는 풀린 상태로 보인다).
+      localGet: async (key) => {
+        if (holdNextRead) {
+          holdNextRead = false;
+          await read.promise;
+        }
+        const out = {};
+        for (const k of Array.isArray(key) ? key : [key]) if (local.has(k)) out[k] = local.get(k);
+        return out;
+      },
+    });
+    const connecting = auth.connectGoogle();
+    for (let i = 0; i < 50 && !c.order.includes("reconnectSet"); i++) await tick();
+    holdNextRead = true;
+    const req = rejectsWith(auth.googleFetch("/v4/x", { method: "PUT", body: "{}" }), DISCONNECTED);
+    hold.open();
+    await connecting;
+    assert.equal(markBlocks(local), false, "(파) 기록이 반영됐다");
+    read.open();
+    await req;
+    assert.equal(apiCalls(c).length, 0, "(파) 기록 저장 중에 시작한 쓰기 0회");
+    await auth.googleFetch("/v4/x");
+    assert.equal(apiCalls(c).length, 1, "(파) 기록이 끝난 뒤 시작한 요청은 보낸다");
+  }
+  // (하) 같은 세대를 두 연결이 겹쳐 풀 때 한쪽이 성공한 뒤 다른 쪽 기록이 실패해도 다시 막지 않는다.
+  {
+    const local = new Map([[MARK_KEY, 1]]);
+    const hold = gate();
+    const c = install({ local, reconnectSetHold: hold.promise, reconnectSetFails: true });
+    const failing = auth.connectGoogle();
+    for (let i = 0; i < 50 && !c.order.includes("reconnectSet"); i++) await tick();
+    const c2 = install({ local });
+    // 첫 연결의 기록이 아직 저장 중이라 두 번째 연결도 같은 세대를 본다.
+    await auth.connectGoogle();
+    hold.open();
+    await failing;
+    await auth.googleFetch("/v4/x");
+    assert.equal(apiCalls(c2).length, 1, "(하) 성공한 연결의 요청은 막히지 않는다");
+  }
   // (아) 연결 때 기록을 남기지 못하면(실패를 알림) 이 워커에서는 저장소와 관계없이 계속 막는다.
   {
     install({ local: new Map([[MARK_KEY, 1]]), reconnectSetFails: true });
