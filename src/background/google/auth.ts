@@ -77,24 +77,21 @@ export async function connectGoogle(): Promise<{ ok: true }> {
   // 이 연결 시도와 겹친 요청은 401이어도 다시 보내지 않는다(로그인 창에서 다른 계정을 골랐을 수 있다).
   authChangeSeq += 1;
   authChanging += 1;
-  // 이 연결 시도가 시작된 뒤에 해제가 시작됐으면 이 연결로 해제 표시를 지우지 않는다(늦게 끝난 로그인 창이 해제를 무르지 않게, #335).
+  // 이 연결 시도가 시작된 뒤에 해제가 시작됐으면 이 연결로 해제를 무르지 않는다(늦게 끝난 로그인 창이 해제를 무르지 않게, #335).
   const startedDisconnectSeq = disconnectSeq;
   try {
+    // 이 연결이 무를 수 있는 해제는 시작할 때 본 해제(세대 번호) 하나뿐이다(카카오의 연결 세대와 같은 방식). 읽지 못하면 연결하지 않는다.
+    const seen = await readMarks();
+    if (!seen) throw new Error(CONNECT_MARK_UNREADABLE);
     await callGetAuthToken(true);
-    // 표시는 로그인 창을 기다리는 사이 해제가 없었을 때만 지운다(카카오의 update(fn, epoch)처럼 세대를 확인한 뒤 바꾼다). 확인과 삭제 호출
-    // 사이에는 기다림이 없다. 해제가 있었으면 토큰은 Chrome에 남지만 요청은 막힌 채다.
+    // 로그인 창을 기다리는 사이 해제가 있었으면 무르지 않는다. 토큰은 Chrome에 남지만 요청은 막힌 채다.
     if (disconnectSeq !== startedDisconnectSeq || disconnecting > 0) throw new Error(CONNECT_STALE);
-    const cleared = await clearDisconnectedMark();
-    // 삭제를 기다리는 사이 해제가 시작됐으면 그 해제의 표시가 이 삭제에 지워졌을 수 있다 — 다시 남기고 이 연결은 쓰지 않는다.
-    if (disconnectSeq !== startedDisconnectSeq) {
-      if (!(await saveDisconnectedMark())) disconnectUnsaved = true;
-      throw new Error(CONNECT_STALE);
-    }
-    if (!cleared) {
+    if (seen.disconnected !== undefined && !(await saveReconnected(seen.disconnected))) {
       disconnectUnsaved = true;
       throw new Error(CONNECT_MARK_NOT_CLEARED);
     }
-    disconnectUnsaved = false;
+    // 기록을 기다리는 사이 시작한 해제는 새 세대 번호를 남기므로 이 기록으로 풀리지 않는다(메모리 값도 그 해제가 정한다).
+    if (disconnectSeq === startedDisconnectSeq) disconnectUnsaved = false;
   } finally {
     authChanging -= 1;
     bumpAuthVersion();
@@ -105,6 +102,7 @@ export async function connectGoogle(): Promise<{ ok: true }> {
 
 const CONNECT_DURING_DISCONNECT = "Google 연결을 끊는 중입니다. 해제가 끝난 뒤 'Google 연결'을 다시 눌러 주세요.";
 const CONNECT_STALE = "연결하는 사이 연결 해제가 있어 이 연결은 쓰지 않았습니다. 'Google 연결'을 다시 눌러 주세요.";
+const CONNECT_MARK_UNREADABLE = "연결 해제 상태를 읽지 못해 연결하지 않았습니다. 'Google 연결'을 다시 눌러 주세요.";
 const CONNECT_MARK_NOT_CLEARED = "Google 로그인은 됐지만 연결 해제 상태를 지우지 못했습니다. 'Google 연결'을 다시 눌러 주세요.";
 const DISCONNECT_MARK_NOT_SAVED = "연결 해제 상태를 저장하지 못했습니다. 설정에서 '연결 해제'를 다시 눌러 주세요.";
 
@@ -135,55 +133,72 @@ let authChanging = 0;
 let disconnectSeq = 0;
 let disconnecting = 0;
 
-// 해제했다는 표시. 해제를 시작할 때 chrome.storage.local에 남기고(값은 시각 숫자뿐), 그 해제가 끝난 뒤에 시작한 연결이 성공할 때만
-// 지운다. 저장하는 이유: 해제 도중 서비스 워커가 내려가면 메모리 값이 사라지고, 오프라인 등으로 원격 폐기를 확인하지 못하면 Chrome이
-// 조용히 새 토큰을 내줄 수 있다 — 그래도 사용자가 다시 연결할 때까지는 보내지 않는다. 브라우저를 다시 켜도 남는다.
-// 해제는 기다리기 전에(순번을 올린 그 자리에서) 저장을 부른다 — 다른 작업 뒤에 줄 세우지 않는다(줄을 서는 사이 워커가 내려가면 표시가
-// 남지 않는다). 연결의 삭제는 세대를 확인한 직후에 부르고, 삭제 뒤 세대가 바뀌었으면 표시를 다시 남긴다.
+// 해제 세대 표시(chrome.storage.local, 값은 숫자뿐). 지우지 않고 두 값만 쓴다.
+// - googleDisconnected: 해제마다 새 세대 번호(해제마다 다름)를 남긴다. 해제는 순번을 올린 그 자리에서(기다리기 전에) 저장을 부른다.
+// - googleReconnected:<번호>: 연결이 성공하면 그 연결이 시작할 때 본 해제 세대 번호의 키에 1을 남긴다. 세대마다 키가 달라 서로 덮어쓰지
+//   않는다 — 늦게 끝난(또는 늦게 반영된) 옛 연결의 기록은 옛 번호의 키라 새 해제를 풀지도, 새 연결의 기록을 지우지도 못한다.
+// 해제 번호가 있고 그 번호의 다시 연결 기록이 없으면 보내지 않는다. 옛 기록 키는 지우지 않는다(세대마다 몇 바이트).
+// 저장하는 이유: 해제 도중 서비스 워커가 내려가면 메모리 값이 사라지고, 오프라인 등으로 원격 폐기를 확인하지 못하면 Chrome이 조용히
+// 새 토큰을 내줄 수 있다 — 그래도 사용자가 다시 연결할 때까지는 보내지 않는다. 브라우저를 다시 켜도 남는다.
 const DISCONNECTED_KEY = "googleDisconnected";
-// 표시를 저장하지 못한 해제, 또는 지우지 못한 연결이 이 워커에 있었다(메모리). 다시 연결해 표시를 지울 때까지 이 워커에서는 보내지 않는다.
+const reconnectedKey = (id: number) => `googleReconnected:${id}`;
+// 표시를 저장하지 못한 해제, 또는 기록하지 못한 연결이 이 워커에 있었다(메모리). 다시 연결해 기록할 때까지 이 워커에서는 보내지 않는다.
 // 저장소 쓰기 실패와 워커·브라우저 재시작이 겹치면 막지 못한다(실패를 알리고 다시 누르게 한다 — docs/security.md).
 let disconnectUnsaved = false;
+let lastMarkId = 0;
 
 function localArea(): chrome.storage.StorageArea | null {
   const area = chrome.storage?.local;
-  return area && typeof area.get === "function" && typeof area.set === "function" && typeof area.remove === "function" ? area : null;
+  return area && typeof area.get === "function" && typeof area.set === "function" ? area : null;
 }
 
-// 저장했으면 true.
+// 새 해제 세대 번호를 저장했으면 true. storage.local.set은 첫 기다림 전에 부른다.
 async function saveDisconnectedMark(): Promise<boolean> {
   const area = localArea();
   if (!area) return false;
+  // 워커 안에서는 늘 커지고, 워커가 다시 떠도 시각과 무작위 소수로 이전 번호와 겹치지 않게 한다.
+  lastMarkId = Math.max(Date.now(), lastMarkId + 1);
   try {
-    await area.set({ [DISCONNECTED_KEY]: Date.now() });
+    await area.set({ [DISCONNECTED_KEY]: lastMarkId + Math.random() });
     return true;
   } catch {
     return false;
   }
 }
 
-// 지웠으면(또는 저장소가 없으면) true.
-async function clearDisconnectedMark(): Promise<boolean> {
+// 다시 연결했다는 기록(그 연결이 본 해제 번호). 저장소가 없으면 기록할 것도 없다.
+async function saveReconnected(id: number): Promise<boolean> {
   const area = localArea();
   if (!area) return true;
   try {
-    await area.remove(DISCONNECTED_KEY);
+    await area.set({ [reconnectedKey(id)]: 1 });
     return true;
   } catch {
     return false;
   }
 }
 
-// 해제 표시가 있는가. 저장소가 없으면 false(표시를 남길 수도 없었다 — 메모리 값이 막는다). 읽기가 실패하면 있다고 본다(보내지 않는 쪽).
-async function disconnectedMarked(): Promise<boolean> {
+// 지금 해제 세대 번호와 그 세대를 다시 연결했는지 읽는다. 저장소가 없으면 빈 값(표시를 남길 수도 없었다 — 메모리 값이 막는다). 읽지 못하면 null.
+async function readMarks(): Promise<{ disconnected?: number; reconnected: boolean } | null> {
   const area = localArea();
-  if (!area) return false;
+  if (!area) return { reconnected: false };
   try {
-    const got = await area.get(DISCONNECTED_KEY);
-    return got?.[DISCONNECTED_KEY] !== undefined;
+    const got = ((await area.get(DISCONNECTED_KEY)) ?? {}) as Record<string, unknown>;
+    const v = got[DISCONNECTED_KEY];
+    if (typeof v !== "number" || !Number.isFinite(v)) return { reconnected: false };
+    const key = reconnectedKey(v);
+    const rec = ((await area.get(key)) ?? {}) as Record<string, unknown>;
+    return { disconnected: v, reconnected: rec[key] !== undefined };
   } catch {
-    return true;
+    return null;
   }
+}
+
+// 다시 연결하지 않은 해제가 있는가. 읽기가 실패하면 있다고 본다(보내지 않는 쪽).
+async function disconnectedMarked(): Promise<boolean> {
+  const m = await readMarks();
+  if (!m) return true;
+  return m.disconnected !== undefined && !m.reconnected;
 }
 
 // Chrome 프로필의 로그인 상태가 바뀐 횟수(메모리). getAuthToken은 계정을 지정하지 않으면 Chrome 프로필의 계정(동기화 계정, 없으면 첫
