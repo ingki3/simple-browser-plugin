@@ -213,6 +213,8 @@ export function toolArgIssueText(schema: z.ZodTypeAny, error: z.ZodError): strin
 export const UNREGISTERED_TOOL_ERROR = "등록되지 않은 도구입니다. 도구 선언에 있는 이름만 쓰세요.";
 // 등록되지 않은 호출을 실행 기록(헛돌기 감지·로그)에 남길 때 쓰는 고정 식별자(모델이 준 이름 대신).
 export const UNREGISTERED_TOOL_ID = "(unregistered)";
+// 등록되지 않은 호출의 패널 결과 줄에 보일 고정 이름(모델이 준 이름 대신 — toolLabel은 미등록 이름을 그대로 보인다).
+export const UNREGISTERED_TOOL_LABEL = "미등록 도구";
 export function isRegisteredName(table: object, name: unknown): boolean {
   return typeof name === "string" && Object.prototype.hasOwnProperty.call(table, name);
 }

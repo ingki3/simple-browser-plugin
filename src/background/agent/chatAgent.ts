@@ -47,7 +47,7 @@ import { DONE, STALE, logToolFail, type RecordRun, type ToolCallContext } from "
 import { rememberPage, scheduleRepeat, type SpecialToolDeps } from "./specialTools";
 import { finishHandoff, handOff, type HandedOff, type HandoffDeps } from "./handoffFlow";
 import { ConversationGrants } from "./grants";
-import { TOOL_ARGS_JSON_ERROR, UNREGISTERED_TOOL_ERROR, UNREGISTERED_TOOL_ID, isRegisteredName, parseToolArgsJson } from "@/lib/toolArgBounds";
+import { TOOL_ARGS_JSON_ERROR, UNREGISTERED_TOOL_ERROR, UNREGISTERED_TOOL_ID, UNREGISTERED_TOOL_LABEL, isRegisteredName, parseToolArgsJson } from "@/lib/toolArgBounds";
 import { toolArgsSchemas } from "@/lib/schemas";
 
 import { isManualSite } from "@/lib/manualSites";
@@ -1254,10 +1254,10 @@ export class ChatAgent {
 
     // 등록되지 않은 이름은 인자를 읽기 전에 고정 문구로 실패시킨다(이름은 모델이 준 글자라 오류 글·로그에 넣지 않음, #43·#334).
     if (!isRegisteredName(toolArgsSchemas, toolName)) {
-      // 패널 줄·기록의 name은 제공자와 호출을 짝짓는 값이라 그대로 두고, 헛돌기 감지 기록(그 이름이 hop:spin 로그로 감)에는
-      // 고정 식별자를 쓴다.
+      // 대화 기록의 name은 제공자와 호출을 짝짓는 값이라 그대로 둔다. 패널(callId로 짝지음)에는 고정 이름을 보내고,
+      // 헛돌기 감지 기록(그 이름이 hop:spin 로그로 감)에는 고정 식별자를 쓴다. 이 갈래는 바로 끝나 다른 패널 이벤트가 없다.
       debugLog("tool:result", "unregistered tool fail");
-      this.send({ kind: "tool_result", callId, toolName, ok: false, summary: UNREGISTERED_TOOL_ERROR });
+      this.send({ kind: "tool_result", callId, toolName: UNREGISTERED_TOOL_LABEL as ToolName, ok: false, summary: UNREGISTERED_TOOL_ERROR });
       this.history.push({ role: "tool", tool_call_id: modelCallId, name: toolName, content: this.toolContent(turnTab, { error: UNREGISTERED_TOOL_ERROR }) });
       this.noteRebases(callId);
       // 이름마다 순번을 주고 인자는 지문으로만 비교해, 이름·인자가 다른 호출을 같은 호출의 반복으로 보지 않게 한다.
