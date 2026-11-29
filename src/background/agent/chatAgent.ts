@@ -156,6 +156,8 @@ export class ChatAgent {
     return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
   })();
   private callSeq = 0;
+  // 등록되지 않은 도구 이름 → 이 대화 안의 순번(#334). 헛돌기 감지가 이름마다 따로 세게 하되, 기록·로그에는 순번만 쓴다.
+  private unregisteredIds = new Map<string, number>();
   private apiKey: string | null = null;
   private model: ModelId | null = null;
   // 로컬·호환 서버의 정규화한 기본 주소(#193). 이 대화가 보내는 대상(targetKey)의 일부.
@@ -1258,7 +1260,13 @@ export class ChatAgent {
       this.send({ kind: "tool_result", callId, toolName, ok: false, summary: UNREGISTERED_TOOL_ERROR });
       this.history.push({ role: "tool", tool_call_id: modelCallId, name: toolName, content: this.toolContent(turnTab, { error: UNREGISTERED_TOOL_ERROR }) });
       this.noteRebases(callId);
-      record(UNREGISTERED_TOOL_ID, "", false, `error:${UNREGISTERED_TOOL_ERROR}`, UNREGISTERED_TOOL_ERROR);
+      // 이름마다 순번을 주고 인자는 지문으로만 비교해, 이름·인자가 다른 호출을 같은 호출의 반복으로 보지 않게 한다.
+      let seq = this.unregisteredIds.get(String(fc.function.name));
+      if (seq === undefined) {
+        seq = this.unregisteredIds.size + 1;
+        this.unregisteredIds.set(String(fc.function.name), seq);
+      }
+      record(`${UNREGISTERED_TOOL_ID} #${seq}`, fingerprint(fc.function.arguments ?? ""), false, `error:${UNREGISTERED_TOOL_ERROR}`, UNREGISTERED_TOOL_ERROR);
       return true;
     }
 
