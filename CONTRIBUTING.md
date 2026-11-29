@@ -48,6 +48,6 @@ npm run build        # dist/ 생성 → chrome://extensions에서 "압축해제�
 3. **`dev` 대상**으로 PR을 엽니다. 웹에서 열 때는 base를 `dev`로 골라 주세요(기본 브랜치가 `main`이라 그대로 두면 main으로 잡힙니다). 무엇을 왜 바꿨는지와 어떻게 확인했는지 적어 주세요. 이슈를 해결하는 PR이면 본문에 `Closes #번호`를 넣어 주세요(릴리스 때 이슈가 닫힙니다). 이미 main으로 열었다면 base를 `dev`로 바꾼 뒤 PR을 닫았다 다시 열어 CI를 다시 돌립니다. CI(단위 테스트·타입 검사·빌드)를 통과해야 합니다.
 4. 관리자가 리뷰한 뒤 squash로 머지합니다. 릴리스는 `dev` → `main` PR로 묶어 내고(main 대상 PR은 이 저장소의 `dev`에서만 받습니다), main에 `vX.X.XX` 태그를 달면 설치용 ZIP이 Releases에 올라갑니다.
 
-저장소의 `.claude/`(리뷰 훅 `hooks/`, Codex 리뷰 스크립트 `scripts/`, 리뷰 에이전트 `agents/`, 설정 `settings.json`), `CLAUDE.md`, `AGENTS.md`는 관리자가 AI 도구(Claude Code, Codex)로 작업할 때 쓰는 절차 파일입니다. 관리자의 작업 절차가 이 파일들에 기대고 있어 저장소에 그대로 둡니다. 외부 기여자는 이 절차를 따르지 않아도 되고, 위 순서대로 GitHub 웹이나 일반 git으로 PR을 내면 됩니다. 다만 이 저장소에서 Claude Code를 쓰면 `.claude/settings.json`의 훅이 켜져, Codex 리뷰 통과 기록이 없는 커밋으로 `gh`를 써서 PR을 만들거나 머지하는 명령을 막습니다. 이때는 웹에서 PR을 열거나 Claude Code 밖의 터미널에서 `gh`를 쓰면 됩니다.
+저장소의 `.claude/`(리뷰 훅 `hooks/`, Codex 리뷰 스크립트 `scripts/`, 리뷰 에이전트 `agents/`, 설정 `settings.json`), `CLAUDE.md`, `AGENTS.md`는 관리자가 AI 도구(Claude Code, Codex)로 작업할 때 쓰는 절차 파일입니다. 관리자의 작업 절차가 이 파일들에 기대고 있어 저장소에 그대로 둡니다. 외부 기여자는 이 절차를 따르지 않아도 되고, 위 순서대로 GitHub 웹이나 일반 git으로 PR을 내면 됩니다. 다만 이 저장소에서 Claude Code를 쓰면 `.claude/settings.json`의 훅이 켜져, Codex 리뷰 통과 기록이 없는 커밋으로 `gh`를 써서 `dev` 대상 PR을 만들거나 머지하는 명령을 막습니다. 이때는 웹에서 PR을 열거나 Claude Code 밖의 터미널에서 `gh`를 쓰면 됩니다.
 
 버전 형식은 `X.X.XX`이며, 릴리스마다 수정 번호를 1 올립니다. `package.json`, `package-lock.json`, `manifest.config.ts`를 함께 바꿉니다. 기능 PR에서는 올리지 않아도 됩니다.
