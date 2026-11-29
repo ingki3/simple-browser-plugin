@@ -298,7 +298,7 @@ export default [
         const row = h.panel.locator(".tool-result", { hasText: "이미 갔습니다" });
         await waitUntil(async () => (await row.count()) === 1, { label: "멈춘 뒤 결과 줄" });
         const rowText = await row.innerText();
-        expect(rowText.includes("중단되어 보내기를 멈췄습니다") && rowText.includes("앞의 2개 메시지는 이미 갔습니다"), `이미 간 조각 수(${rowText})`);
+        expect(rowText.includes("앞서 멈춘 요청의 카카오톡 보내기") && rowText.includes("중단되어 보내기를 멈췄습니다") && rowText.includes("앞의 2개 메시지는 이미 갔습니다"), `이미 간 조각 수(${rowText})`);
         expect(!rowText.includes(lines[0]) && !rowText.includes(lines[1]), "결과 줄에 보낸 글 없음");
         const st = await kk(h);
         expect(st.memo.length === 2 && st.memo.map((m) => m.template.text[0]).join("") === "01", `셋째 조각은 보내지 않음(${st.memo.length})`);

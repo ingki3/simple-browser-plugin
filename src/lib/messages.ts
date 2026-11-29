@@ -295,7 +295,8 @@ export type PanelToBg =
   | { kind: "revoke_chat_grant"; tool: string }
   // 이 대화에서 맡긴 작업을 거둔다(#123). 다음 동작부터 다시 맡길지 묻는다.
   | { kind: "revoke_task" }
-  | { kind: "abort_stream" }
+  // conversationId: 멈춘 패널 대화(#336 — 멈춘 뒤 끝난 카카오 보내기의 결과 줄을 그 대화에만 붙인다).
+  | { kind: "abort_stream"; conversationId?: string }
   | { kind: "reset_conversation"; conversationId: string }
   | { kind: "heartbeat" }
   // 다시 연결한 패널이 앞 대화를 이어 쓰자고 요청한다(#243 — 같은 패널 문서의 재연결에서, 그 연결의 첫 메시지). gen: 패널의 연결 세대.
@@ -379,8 +380,10 @@ export type BgToPanel =
       summary: string;
       // 사용자가 카드에서 취소한 호출(#130). 패널이 실패와 구분해 보인다.
       cancelled?: boolean;
-      // 패널에서 멈춘 뒤에 끝난 호출의 결과(#336). 다음 요청의 답이 스트리밍 중이면 패널이 그 답 앞에 넣는다(답을 가르지 않게).
+      // 패널에서 멈춘 뒤에 끝난 호출의 결과(#336). 패널은 conversationId가 지금 대화일 때만 보이고, 다음 요청의 답이 스트리밍 중이면
+      // 그 답 앞에 넣는다(답을 가르지 않게).
       late?: boolean;
+      conversationId?: string;
     }
   // 이 대화에서 허락한 도구와 범위(download_images는 저장 폴더). 바뀔 때와 요청을 시작할 때 보낸다(#53).
   | { kind: "chat_grants"; grants: Array<{ tool: ToolName; scope: string }> }
