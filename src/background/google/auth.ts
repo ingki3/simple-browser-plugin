@@ -86,7 +86,12 @@ export async function connectGoogle(): Promise<{ ok: true }> {
     // 읽는 사이 해제가 시작됐으면 로그인 창을 열지 않는다.
     const stale = () => disconnectSeq !== startedDisconnectSeq || disconnecting > 0;
     if (stale()) throw new Error(CONNECT_STALE);
-    await callGetAuthToken(true);
+    try {
+      await callGetAuthToken(true);
+    } finally {
+      // 로그인 창이 닫혔다(고른 계정이 바뀌었을 수 있다). 표시를 읽고 있던 요청이 토큰을 받지 않게 센다.
+      connectDoneSeq += 1;
+    }
     // 로그인 창을 기다리는 사이 해제가 있었으면 무르지 않는다. 토큰은 Chrome에 남지만 요청은 막힌 채다.
     if (stale()) throw new Error(CONNECT_STALE);
     if (seen.unresolved.length > 0) {
@@ -156,6 +161,8 @@ export async function getGoogleToken(): Promise<string> {
 //   요청이 시작될 때 이미 진행 중이던 연결·끊기를 잡는다.
 let authChangeSeq = 0;
 let authChanging = 0;
+// 로그인 창(대화형 연결)이 끝난 횟수(메모리, #335). 요청이 표시를 읽는 사이 끝났으면 다른 계정일 수 있어 첫 요청도 보내지 않는다.
+let connectDoneSeq = 0;
 
 // 연결 해제 세대(#335, 카카오의 연결 세대와 같은 뜻: 해제가 시작되면 다시 연결할 때까지 보내지 않는다). 위 값은 401 재시도에만 쓰고
 // (연결도 센다), 아래 값은 첫 전송에도 쓴다. 연결 시도는 첫 전송 검사에 넣지 않는다(확정 사항의 범위는 해제뿐).
@@ -444,18 +451,16 @@ export async function googleFetch(
   if (disconnectUnsaved) throw new Error(DISCONNECTED);
   const signInWatched = watchSignIn();
   const startedSignIn = signInSeq;
+  const startedConnectDone = connectDoneSeq;
   const url = path.startsWith("https://")
     ? path
     : `https://www.googleapis.com${path}`;
   // 읽기가 실패하면 막혔다고 본다(보내지 않는 쪽).
   const m = await readMarks();
   const marked = !m || m.unresolved.length > 0;
-  // 표시를 읽는 사이 이 워커에서 해제가 시작됐으면 그 안내가 맞다.
-  if (marked && (disconnectSeq !== startedDisconnectSeq || disconnecting > 0)) throw new Error(DISCONNECTING);
+  // 표시를 읽는 사이 이 워커에서 해제가 시작됐으면(이미 끝났어도) 토큰을 받지 않는다 — 방금 비운 토큰 캐시를 다시 채우지 않게.
+  if (disconnectSeq !== startedDisconnectSeq || disconnecting > 0) throw new Error(DISCONNECTING);
   if (marked) throw new Error(DISCONNECTED);
-  // 표시를 읽는 사이 Chrome 프로필의 로그인 상태가 바뀌었으면 토큰을 받지 않는다(다른 계정의 토큰으로 첫 요청이 나가지 않게 — 표시 읽기 전에는
-  // 바로 토큰을 받았으므로, 이 기다림이 새로 만든 틈을 막는다).
-  if (signInSeq !== startedSignIn) throw new Error(CONNECTION_CHANGED);
   // 풀린 세대로 읽혔어도, 이 요청이 시작한 뒤(또는 기록 저장 중에) 연결이 그 세대를 풀었으면 막힌 상태에서 시작한 요청이다 — 뒤의 연결을
   // 소급하지 않는다. 요청이 시작할 때 이미 이 워커가 그 세대를 풀어 두었으면 상관없다.
   const resolvedAfterStart = (id: number) =>
@@ -463,6 +468,9 @@ export async function googleFetch(
   if (m.ids.some(resolvedAfterStart)) {
     throw new Error(DISCONNECTED);
   }
+  // 표시를 읽는 사이 Chrome 프로필의 로그인 상태가 바뀌었거나, 설정의 연결이 시작·완료됐으면(로그인 창에서 다른 계정을 골랐을 수 있다)
+  // 토큰을 받지 않는다 — 표시 읽기 전에는 바로 토큰을 받았으므로, 이 기다림이 새로 만든 틈을 막는다(다른 계정의 토큰으로 첫 요청이 나가지 않게).
+  if (signInSeq !== startedSignIn || authChangeSeq !== startedSeq || connectDoneSeq !== startedConnectDone) throw new Error(CONNECTION_CHANGED);
   const token = await getGoogleToken();
   // 토큰을 기다리는 사이 중단됐으면 처음부터 보내지 않는다.
   if (opts.signal?.aborted) throw new Error(ABORTED_BEFORE_SEND);

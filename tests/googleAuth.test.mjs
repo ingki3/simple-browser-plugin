@@ -1379,6 +1379,68 @@ test("G19 해제 도중 서비스 워커 재시작·오프라인·저장 실패"
       Date.now = realNow;
     }
   }
+  // (저) 로그인 창이 열린 채 시작한 요청이 표시를 읽는 사이 로그인이 끝나면(다른 계정일 수 있다, 로그인 상태 이벤트 없음) 보내지 않는다.
+  {
+    const local = new Map();
+    const read = gate();
+    const login = gate();
+    let holdRead = false;
+    const c = install({
+      local,
+      tokenReply: (interactive) => (interactive ? FAKE_TOKEN_2 : FAKE_TOKEN),
+      localGet: async () => {
+        if (holdRead) {
+          holdRead = false;
+          await read.promise;
+        }
+        return {};
+      },
+    });
+    const orig = globalThis.chrome.identity.getAuthToken;
+    globalThis.chrome.identity.getAuthToken = (o, cb) => {
+      if (!o.interactive) return orig(o, cb);
+      c.getAuthToken.push(true);
+      login.promise.then(() => cb(FAKE_TOKEN_2));
+    };
+    const connecting = auth.connectGoogle();
+    for (let i = 0; i < 50 && !c.getAuthToken.includes(true); i++) await tick();
+    holdRead = true;
+    const req = rejectsWith(auth.googleFetch("/v4/x", { method: "PUT", body: "{}" }), CHANGED);
+    await tick();
+    login.open();
+    await connecting;
+    read.open();
+    await req;
+    assert.deepEqual(c.getAuthToken.filter((i) => i === false), [], "(저) 조용한 토큰도 받지 않는다");
+    assert.equal(apiCalls(c).length, 0, "(저) 쓰기 0회");
+  }
+  // (처) 풀린 상태로 읽혀도, 읽는 사이 해제가 시작·완료됐으면 토큰을 받지 않는다(비운 캐시를 다시 채우지 않게).
+  {
+    const local = new Map();
+    const read = gate();
+    let holdRead = true;
+    const c = install({
+      local,
+      localGet: async (key) => {
+        if (holdRead) {
+          holdRead = false;
+          await read.promise;
+          return {};
+        }
+        const out = {};
+        for (const k of Array.isArray(key) ? key : [key]) if (local.has(k)) out[k] = local.get(k);
+        return out;
+      },
+    });
+    const req = rejectsWith(auth.googleFetch("/v4/x"), DISCONNECTING);
+    await tick();
+    await auth.clearGoogleToken();
+    const tokenCalls = c.getAuthToken.length;
+    read.open();
+    await req;
+    assert.equal(c.getAuthToken.length, tokenCalls, "(처) 해제 뒤 토큰 조회 0회");
+    assert.equal(apiCalls(c).length, 0);
+  }
   // (아) 연결 때 기록을 남기지 못하면(실패를 알림) 이 워커에서는 저장소와 관계없이 계속 막는다.
   {
     install({ local: new Map([[MARK_KEY, 1]]), reconnectSetFails: true });
