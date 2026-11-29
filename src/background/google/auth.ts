@@ -2,7 +2,6 @@ import { GOOGLE_AUTH_VERSION_KEY } from "@/lib/googleAuthKey";
 import { debugLog } from "../debug";
 import { identityApi } from "../auth/identity";
 import { AUTH_FETCH_LIMIT_MS, fetchLimited } from "../auth/http";
-import { createSerial } from "@/lib/async";
 
 function getManifestClientId(): string {
   const mf = chrome.runtime.getManifest() as chrome.runtime.Manifest & {
@@ -82,19 +81,20 @@ export async function connectGoogle(): Promise<{ ok: true }> {
   const startedDisconnectSeq = disconnectSeq;
   try {
     await callGetAuthToken(true);
-    // 표시 삭제는 표시 큐 안에서, 로그인 창을 기다리는 사이 해제가 없었을 때만 한다(카카오의 update(fn, epoch)와 같은 방식). 해제는 순번을
-    // 먼저 올리고 저장을 큐에 넣으므로, 앞선 연결이 뒤 해제의 표시를 지울 수 없다. 해제가 있었으면 토큰은 Chrome에 남지만 요청은 막힌 채다.
-    const r = await markQueue(async () => {
-      if (disconnectSeq !== startedDisconnectSeq || disconnecting > 0) return "stale" as const;
-      if (!(await clearDisconnectedMark())) {
-        disconnectUnsaved = true;
-        return "not_cleared" as const;
-      }
-      disconnectUnsaved = false;
-      return "ok" as const;
-    });
-    if (r === "stale") throw new Error(CONNECT_STALE);
-    if (r === "not_cleared") throw new Error(CONNECT_MARK_NOT_CLEARED);
+    // 표시는 로그인 창을 기다리는 사이 해제가 없었을 때만 지운다(카카오의 update(fn, epoch)처럼 세대를 확인한 뒤 바꾼다). 확인과 삭제 호출
+    // 사이에는 기다림이 없다. 해제가 있었으면 토큰은 Chrome에 남지만 요청은 막힌 채다.
+    if (disconnectSeq !== startedDisconnectSeq || disconnecting > 0) throw new Error(CONNECT_STALE);
+    const cleared = await clearDisconnectedMark();
+    // 삭제를 기다리는 사이 해제가 시작됐으면 그 해제의 표시가 이 삭제에 지워졌을 수 있다 — 다시 남기고 이 연결은 쓰지 않는다.
+    if (disconnectSeq !== startedDisconnectSeq) {
+      if (!(await saveDisconnectedMark())) disconnectUnsaved = true;
+      throw new Error(CONNECT_STALE);
+    }
+    if (!cleared) {
+      disconnectUnsaved = true;
+      throw new Error(CONNECT_MARK_NOT_CLEARED);
+    }
+    disconnectUnsaved = false;
   } finally {
     authChanging -= 1;
     bumpAuthVersion();
@@ -138,9 +138,9 @@ let disconnecting = 0;
 // 해제했다는 표시. 해제를 시작할 때 chrome.storage.local에 남기고(값은 시각 숫자뿐), 그 해제가 끝난 뒤에 시작한 연결이 성공할 때만
 // 지운다. 저장하는 이유: 해제 도중 서비스 워커가 내려가면 메모리 값이 사라지고, 오프라인 등으로 원격 폐기를 확인하지 못하면 Chrome이
 // 조용히 새 토큰을 내줄 수 있다 — 그래도 사용자가 다시 연결할 때까지는 보내지 않는다. 브라우저를 다시 켜도 남는다.
-// 저장·삭제는 markQueue 한 줄로만 한다(저장과 삭제의 순서가 시작 순서와 같게).
+// 해제는 기다리기 전에(순번을 올린 그 자리에서) 저장을 부른다 — 다른 작업 뒤에 줄 세우지 않는다(줄을 서는 사이 워커가 내려가면 표시가
+// 남지 않는다). 연결의 삭제는 세대를 확인한 직후에 부르고, 삭제 뒤 세대가 바뀌었으면 표시를 다시 남긴다.
 const DISCONNECTED_KEY = "googleDisconnected";
-const markQueue = createSerial();
 // 표시를 저장하지 못한 해제, 또는 지우지 못한 연결이 이 워커에 있었다(메모리). 다시 연결해 표시를 지울 때까지 이 워커에서는 보내지 않는다.
 // 저장소 쓰기 실패와 워커·브라우저 재시작이 겹치면 막지 못한다(실패를 알리고 다시 누르게 한다 — docs/security.md).
 let disconnectUnsaved = false;
@@ -222,11 +222,9 @@ export async function clearGoogleToken(): Promise<void> {
   let saved = false;
   try {
     // 표시를 저장하지 못해도 토큰은 지운다(사용자가 끊으려 한다). 이 워커에서는 메모리 값으로 막고, 끝난 뒤 실패를 알린다.
-    saved = await markQueue(async () => {
-      const ok = await saveDisconnectedMark();
-      if (!ok) disconnectUnsaved = true;
-      return ok;
-    });
+    // saveDisconnectedMark는 첫 기다림 전에 storage.local.set을 부른다(위 순번 증가와 같은 동기 구간).
+    saved = await saveDisconnectedMark();
+    if (!saved) disconnectUnsaved = true;
     await clearGoogleTokenInner();
   } finally {
     authChanging -= 1;

@@ -1073,20 +1073,24 @@ test("G19 해제 도중 서비스 워커 재시작·오프라인·저장 실패"
     await rejectsWith(auth.googleFetch("/v4/x"), DISCONNECTED);
     assert.equal(c.fetch.length, 0);
   }
-  // (사) 연결이 표시를 지우는 도중 해제가 시작되면, 해제의 저장은 그 삭제 뒤에 한다(앞선 연결이 뒤 해제의 표시를 지우지 못한다).
+  // (사) 연결이 표시를 지우는 도중 해제가 시작되면: 해제는 그 삭제를 기다리지 않고 바로 표시를 남기고(그 사이 워커가 내려가도 표시가
+  //     저장소에 있다), 삭제가 뒤늦게 그 표시를 지워도 연결이 다시 남기고 실패로 알린다(앞선 연결이 뒤 해제를 무르지 못한다).
   {
     const hold = gate();
     const c = install({ local: new Map([[MARK_KEY, 1]]), markRemoveHold: hold.promise });
     const connecting = auth.connectGoogle();
     for (let i = 0; i < 50 && !c.getAuthToken.includes(true); i++) await tick();
     await tick();
+    const connectSettled = rejectsWith(connecting, CONNECT_STALE);
     const clearing = auth.clearGoogleToken();
+    assert.deepEqual(c.order.filter((o) => o === "markRemove" || o === "markSet"), ["markSet"], "(사) 해제는 삭제를 기다리지 않고 바로 저장을 부른다");
     await tick();
+    assert.equal(c.local.has(MARK_KEY), true, "(사) 삭제가 끝나기 전 저장소에 표시가 있다(새 워커가 이 값을 본다)");
     hold.open();
-    await connecting;
+    await connectSettled;
     await clearing;
     const marks = c.order.filter((o) => o === "markRemove" || o === "markSet");
-    assert.deepEqual(marks, ["markRemove", "markSet"], "(사) 삭제 뒤에 저장");
+    assert.deepEqual(marks, ["markSet", "markRemove", "markSet"], "(사) 늦은 삭제 뒤 연결이 표시를 다시 남긴다");
     assert.equal(c.local.has(MARK_KEY), true, "(사) 뒤 해제의 표시가 남는다");
     await rejectsWith(auth.googleFetch("/v4/x", { method: "PUT", body: "{}" }), DISCONNECTED);
     assert.equal(apiCalls(c).length, 0, "(사) 쓰기 0회");
