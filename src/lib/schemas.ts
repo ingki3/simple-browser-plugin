@@ -4,6 +4,10 @@ import { checkFileUrl } from "./fileFormat";
 import { QUERY_DOM_ATTRS } from "./modelText";
 import { sendToTelegramArgs } from "./telegramSendArgs";
 import { sendToKakaoArgs } from "./kakaoSendArgs";
+import { withMaxKeys } from "./toolArgBounds";
+
+const MAX_SAVED_LINK_VALUES = 10;
+const SAVED_LINK_VALUES_MESSAGE = "자리 값은 10개까지입니다.";
 
 export const describePageArgs = z.object({}).strict();
 
@@ -113,10 +117,11 @@ export const queryDomArgs = z
 export const openSavedLinkArgs = z
   .object({
     id: z.string().trim().min(1).max(100),
-    values: z.record(z.string(), z.string().max(200)).optional(),
+    // 개수 상한은 zod가 값을 보기 전에도 맞춘다(#334, withMaxKeys). 아래 refine은 같은 상한이다.
+    values: withMaxKeys(z.record(z.string(), z.string().max(200)), MAX_SAVED_LINK_VALUES, SAVED_LINK_VALUES_MESSAGE).optional(),
   })
   .strict()
-  .refine((a) => Object.keys(a.values ?? {}).length <= 10, "자리 값은 10개까지입니다.");
+  .refine((a) => Object.keys(a.values ?? {}).length <= MAX_SAVED_LINK_VALUES, SAVED_LINK_VALUES_MESSAGE);
 
 export const navigateToUrlArgs = z
   .object({

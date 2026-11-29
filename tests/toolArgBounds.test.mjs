@@ -9,6 +9,7 @@ import {
   safeParseToolArgs,
   toolArgIssueText,
   toolArgSizeError,
+  withMaxKeys,
 } from "../src/lib/toolArgBounds.ts";
 import { sendToTelegramArgs } from "../src/lib/telegramSendArgs.ts";
 import { sendToKakaoArgs } from "../src/lib/kakaoSendArgs.ts";
@@ -119,24 +120,98 @@ test("전체 개수는 상한까지 허용하고 하나 넘으면 거절한다",
   assert.match(toolArgSizeError(schema, { v: Array(MAX_TOOL_ARG_ENTRIES).fill(0) }), /^인자가 너무 큽니다/);
 });
 
-test("문제가 상한 이하면 zod 오류 글을 그대로 쓴다(지금 동작 유지)", () => {
-  const schema = z.object({ urls: z.array(z.string().url()).min(1).max(200) }).strict();
-  const raw = { urls: Array(MAX_TOOL_ARG_ISSUES).fill("not a url") };
-  const zr = schema.safeParse(raw);
-  const r = safeParseToolArgs(schema, raw);
+test("오류 글은 문제마다 '경로: 글' 한 줄이고 zod가 만든 상한·타입 글은 그대로 둔다", () => {
+  const schema = z.object({ urls: z.array(z.string().url()).min(1).max(200), n: z.number().int().max(5).optional() }).strict();
+  const r = safeParseToolArgs(schema, { urls: ["https://a.example", SECRET], n: 9 });
   assert.equal(r.ok, false);
-  assert.equal(r.error, zr.error.message);
+  assert.equal(r.error, "- urls[1]: Invalid url\n- n: Number must be less than or equal to 5");
 });
 
 test("문제가 상한을 넘으면 앞쪽 문제만 넣고 나머지는 개수로 적는다", () => {
   const schema = z.object({ urls: z.array(z.string().url()).min(1).max(200) }).strict();
   const zr = schema.safeParse({ urls: Array(200).fill("not a url") });
   assert.equal(zr.error.issues.length, 200);
-  const text = toolArgIssueText(zr.error);
-  assert.equal(text, `${new z.ZodError(zr.error.issues.slice(0, MAX_TOOL_ARG_ISSUES)).message}\n(문제 ${200 - MAX_TOOL_ARG_ISSUES}개 더 있음)`);
+  const lines = toolArgIssueText(schema, zr.error).split("\n");
+  assert.equal(lines.length, MAX_TOOL_ARG_ISSUES + 1);
+  assert.equal(lines[0], "- urls[0]: Invalid url");
+  assert.equal(lines.at(-1), `(문제 ${200 - MAX_TOOL_ARG_ISSUES}개 더 있음)`);
 });
 
-test("텔레그램·카카오 실제 스키마: 정상 입력과 기존 오류는 그대로", () => {
+test("오류 글에 모델이 보낸 값이 들어가지 않는다(허용 목록 밖 값·알 수 없는 키·record 키, #43)", () => {
+  const schema = z
+    .object({
+      attr: z.enum(["href", "role"]).optional(),
+      values: z.record(z.string(), z.string().max(3)).optional(),
+    })
+    .strict();
+  const raw = { attr: SECRET, values: { [SECRET]: 5 }, [SECRET + "-key"]: 1 };
+  const zr = schema.safeParse(raw);
+  // zod 기본 글·문제 객체에는 값이 들어 있다(이 시험의 전제).
+  assert.ok(zr.error.message.includes(SECRET));
+  const r = safeParseToolArgs(schema, raw);
+  assert.equal(r.ok, false);
+  assert.ok(!r.error.includes(SECRET), r.error);
+  assert.match(r.error, /- attr: 허용된 값이 아닙니다\. 가능한 값: "href", "role"/);
+  assert.match(r.error, /- values\.\*: Expected string, received number/);
+  assert.match(r.error, /- 받지 않는 키가 1개 있습니다/);
+});
+
+test("상한을 넘는 글은 뒤의 refine을 부르기 전에 거절한다(read_document url 모양)", () => {
+  const box = { n: 0 };
+  const schema = z
+    .object({
+      url: z
+        .string()
+        .min(1)
+        .max(2048)
+        .superRefine(() => {
+          box.n++;
+        }),
+    })
+    .strict();
+  const r = safeParseToolArgs(schema, { url: "h".repeat(1_000_000) });
+  assert.deepEqual(r, { ok: false, error: "'url' 글이 너무 깁니다(최대 2048자)." });
+  assert.equal(box.n, 0);
+  assert.equal(safeParseToolArgs(schema, { url: "h".repeat(2048) }).ok, true);
+  assert.equal(box.n, 1);
+});
+
+test("trim 뒤 상한은 trim한 길이로 본다(zod가 받는 글은 막지 않는다, navigate_to_url 모양)", () => {
+  const box = { n: 0 };
+  const schema = z
+    .object({
+      url: z
+        .string()
+        .trim()
+        .min(1)
+        .max(5)
+        .refine(() => ++box.n > 0),
+    })
+    .strict();
+  assert.deepEqual(safeParseToolArgs(schema, { url: "   abcde   " }), { ok: true, data: { url: "abcde" } });
+  assert.equal(box.n, 1);
+  assert.equal(safeParseToolArgs(schema, { url: " abcdef " }).ok, false);
+  assert.equal(box.n, 1);
+});
+
+test("withMaxKeys: record 키 개수 상한을 값 검사 전에 맞춘다(open_saved_link values 모양)", () => {
+  const { box, el } = counted();
+  const msg = "자리 값은 10개까지입니다.";
+  const schema = z
+    .object({ id: z.string(), values: withMaxKeys(z.record(z.string(), el), 10, msg).optional() })
+    .strict()
+    .refine((a) => Object.keys(a.values ?? {}).length <= 10, msg);
+  const many = {};
+  for (let i = 0; i < 50_000; i++) many[`k${i}`] = 1;
+  assert.deepEqual(safeParseToolArgs(schema, { id: "a", values: many }), { ok: false, error: msg });
+  assert.equal(box.n, 0);
+  const ten = {};
+  for (let i = 0; i < 10; i++) ten[`k${i}`] = "v";
+  assert.equal(safeParseToolArgs(schema, { id: "a", values: ten }).ok, true);
+  assert.equal(box.n, 10);
+});
+
+test("텔레그램·카카오 실제 스키마: 정상 입력은 그대로, 긴 글은 스키마 문구로 refine 전에 거절", () => {
   for (const [schema, max] of [
     [sendToTelegramArgs, 8000],
     [sendToKakaoArgs, 1000],
@@ -146,9 +221,13 @@ test("텔레그램·카카오 실제 스키마: 정상 입력과 기존 오류�
     const long = { text: "가".repeat(max + 1) };
     const r = safeParseToolArgs(schema, long);
     assert.equal(r.ok, false);
-    assert.equal(r.error, schema.safeParse(long).error.message);
-    const extraKey = safeParseToolArgs(schema, { text: "a", chat_id: "1" });
+    assert.equal(r.error, schema.safeParse(long).error.issues[0].message);
+    const empty = safeParseToolArgs(schema, { text: "  " });
+    assert.deepEqual(empty, { ok: false, error: "- text: 보낼 글이 비어 있습니다." });
+    const extraKey = safeParseToolArgs(schema, { text: "a", chat_id: SECRET });
     assert.equal(extraKey.ok, false);
+    assert.ok(!extraKey.error.includes(SECRET));
+    assert.ok(!extraKey.error.includes("chat_id"));
   }
 });
 
