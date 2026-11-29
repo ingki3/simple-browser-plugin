@@ -170,6 +170,12 @@ export class ChatAgent {
   // 턴마다 증가. 중단되거나 새 턴에 밀린 루프는 자기 번호가 현재 값과 달라지므로
   // 늦게 끝난 도구 결과를 대화 기록에 쓰지 않고 빠진다.
   private currentTurn = 0;
+  // 실행 중인 send_to_kakao 호출과 그 턴(#336 — 한 번에 하나, runAuthorized가 실행 동안만 둔다).
+  private activeKakaoCall: { callId: string; turn: number } | null = null;
+  // 패널에서 멈출 때 실행 중이던 send_to_kakao 호출(stopByUser). 그 호출이 끝나면(reportAfterStop) 지운다.
+  // 같은 대화의 다음 요청이 시작되면(runUserTurn) 지운다 — 늦은 줄이 다음 요청의 답·결과 사이에 끼지 않게(#336 재계획, 범위 축소).
+  // 패널 멈춤이 아닌 abort(새 대화·연결 끊김·작업 전환)도 지운다.
+  private stoppedKakao: string | null = null;
   // 토큰 사용량(#126): 턴마다의 합계(턴 번호 → 합계, 그 턴이 끝날 때 남기고 지움)와 대화 누계. 누계는 기록을 비울 때 새 객체로
   // 바꾼다 — 끝나지 않은 옛 턴은 시작할 때 붙잡은 옛 누계에 더한다.
   private turnUsage = new Map<number, { total: UsageTotal; conversation: UsageTotal | null; start: number }>();
@@ -330,7 +336,18 @@ export class ChatAgent {
     return this.inputSession.canceledByUser;
   }
 
+  // 패널의 멈춤 버튼(abort_stream). 그때 카카오 보내기가 실행 중이었으면 그 호출을 기억해 두고, 멈춘 뒤에 끝나면 결과 줄(이미 간 조각 수)만
+  // 패널에 남긴다(#336, reportAfterStop). 다음 요청이 시작되거나 다른 중단(새 대화·연결 끊김·작업 전환)이 오면 기억을 지운다.
+  stopByUser(): void {
+    // 지금 턴의 호출만 기억한다(다음 요청을 멈출 때 앞 요청의 호출을 다시 기억하지 않게).
+    const k = this.activeKakaoCall;
+    const stopped = k && k.turn === this.currentTurn ? k.callId : this.stoppedKakao;
+    this.abort();
+    this.stoppedKakao = stopped;
+  }
+
   abort(): void {
+    this.stoppedKakao = null;
     this.currentTurn += 1;
     this.cancelInFlight();
     this.stopTranslations();
@@ -747,6 +764,8 @@ export class ChatAgent {
   private async runUserTurn(userText: string, opts: TurnOpts = {}): Promise<void> {
     // 이전 턴이 아직 돌고 있으면 끊는다. 백그라운드 번역은 대화가 이어지는 동안 유지한다.
     this.cancelInFlight();
+    // 멈춘 앞 요청의 카카오 보내기가 아직 안 끝났으면 그 결과 줄은 보이지 않는다(#336 — 이 요청의 답·결과 사이에 끼지 않게).
+    this.stoppedKakao = null;
     const turn = ++this.currentTurn;
     this.turnApprover = this.remote ? (opts.approver ?? null) : null;
     // 원격 대화의 작업 맡기기는 요청 하나 동안만(사용자가 진행을 보고 있지 않으므로 같은 대화의 다음 요청은 다시 묻는다).
@@ -1894,6 +1913,7 @@ export class ChatAgent {
     }
     const toolAbort = new AbortController();
     this.activeTool = toolAbort;
+    if (toolName === "send_to_kakao") this.activeKakaoCall = { callId, turn };
     // 외부 데이터를 가져오는 도구는 성공·실패와 관계없이(오류에도 파일 이름 등이 실린다) 결과를 문맥에 넣기 전에 보호를 켠다.
     // 같은 응답의 다음 도구 호출은 이 뒤에 순서대로 실행되므로 바로 적용된다.
     if (TOOL_POLICY[toolName].bringsExternal) {
@@ -1908,7 +1928,10 @@ export class ChatAgent {
         inputSession: this.inputSession,
         timeoutScale: providerAdapter(this.provider).timeoutScale,
       });
-      if (this.isStale(turn)) return false;
+      if (this.isStale(turn)) {
+        this.reportAfterStop(callId, result.ok, result.summary);
+        return false;
+      }
       debugLog(
         "tool:result",
         `${toolName} ${result.ok ? "ok" : "fail"} · ${result.summary.slice(0, 140)}`,
@@ -1963,15 +1986,30 @@ export class ChatAgent {
           chrome.tabs.sendMessage(tabId, { kind: "translate_stop", session: translationSession }).catch(() => {});
         }
       }
-      if (this.isStale(turn)) return false;
       const msg = err instanceof Error ? err.message : String(err);
+      if (this.isStale(turn)) {
+        this.reportAfterStop(callId, false, msg);
+        return false;
+      }
       // 턴 탭 해석(내부 페이지·닫힌 탭) 등 실행 전 단계에서 실패해도 결과 줄을 남긴다(#54).
       logToolFail(toolName, msg);
       failCall(msg, argsKey, grantRan ? `이번 대화 허락으로 실행 · ${msg}` : msg);
     } finally {
       if (this.activeTool === toolAbort) this.activeTool = null;
+      if (this.activeKakaoCall?.callId === callId) this.activeKakaoCall = null;
     }
     return true;
+  }
+
+  // 패널에서 멈춘 뒤에 끝난 카카오 보내기(#336): 몇 개가 이미 갔는지(또는 다 갔는지·갔는지 모르는지) 사용자가 알 수 있게 결과 줄만
+  // 패널에 보낸다. 턴은 이미 끝났으므로 기록·모델에는 넣지 않는다(다른 늦은 결과와 같다). 문구는 kakaoSendErrorText·실행 요약의 고정 문구다
+  // (보낸 글·응답 원문·토큰 없음). 다음 요청이 시작됐거나 패널 멈춤이 아닌 중단(새 대화·연결 끊김)이면 stoppedKakao가 지워져 보내지 않는다.
+  // 늦게 도착하는 결과를 요청·대화를 넘어 맞추는 장치는 두지 않는다(#336 같은 줄기 재계획 — 범위 축소).
+  private reportAfterStop(callId: string, ok: boolean, summary: string): void {
+    if (this.stoppedKakao !== callId) return;
+    this.stoppedKakao = null;
+    debugLog("tool:result_after_stop", `send_to_kakao ${ok ? "ok" : "fail"}`);
+    this.send({ kind: "tool_result", callId, toolName: "send_to_kakao", ok, summary: `앞서 멈춘 요청의 카카오톡 보내기 · ${summary}` });
   }
 
   // 같은 호출의 같은 실패 반복(#318): 방금 기록한 호출이 같은 도구·같은 인자로 같은 종류의 실패를 거듭했으면, 이 호출이 남긴

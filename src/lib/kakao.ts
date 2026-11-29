@@ -81,10 +81,15 @@ export function parseTokenResponse(body: unknown, now: number): { ok: true; toke
 }
 
 // 동의 내역 조회(GET /v2/user/scopes) 응답 판정: 그 항목에 동의함 / 올바른 응답인데 동의하지 않음 / 응답이 올바르지 않음(다시 시도).
+// 그 항목이 있는데 agreed가 참·거짓 값이 아니면(빠짐 등) 동의 여부를 알 수 없는 응답이라 invalid다(#336 — 미동의로 안내하지 않고,
+// 동의한 것으로 보고 연결하지도 않는다). 같은 항목 중 하나라도 agreed: true면 동의함.
 export function scopeAgreement(body: unknown, id: string): "agreed" | "not_agreed" | "invalid" {
   const list = body && typeof body === "object" ? (body as { scopes?: unknown }).scopes : undefined;
   if (!Array.isArray(list)) return "invalid";
-  return list.some((x) => !!x && typeof x === "object" && (x as { id?: unknown }).id === id && (x as { agreed?: unknown }).agreed === true) ? "agreed" : "not_agreed";
+  const items = list.filter((x): x is { agreed?: unknown } => !!x && typeof x === "object" && (x as { id?: unknown }).id === id);
+  if (items.some((x) => x.agreed === true)) return "agreed";
+  if (items.some((x) => typeof x.agreed !== "boolean")) return "invalid";
+  return "not_agreed";
 }
 
 // 사용자 정보 조회(GET /v2/user/me) 응답이 연결된 사용자인지(회원번호 id만 본다 — 다른 정보는 쓰지도 저장하지도 않는다).
@@ -262,6 +267,8 @@ export async function sendKakaoParts(parts: readonly string[], signal: AbortSign
         if (signal.aborted) return { sent, outcome: "aborted" };
         t = await deps.token();
         if (!t.ok) return { sent, outcome: t.why };
+        // 토큰을 다시 읽는 사이 멈췄으면 이 조각은 다시 요청하지 않는다(요청 전이라 갔는지 모를 일이 아니다 — #336 리뷰).
+        if (signal.aborted) return { sent, outcome: "aborted" };
         r = await post(t.token, t.linkUrl, part);
         if (r === "unauthorized") {
           await deps.markNeedsLogin();
