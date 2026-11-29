@@ -7,6 +7,9 @@
 set -euo pipefail
 name="${1:?사용: scripts/packageRelease.sh <이름>}"
 
+case "$name" in */* | . | ..) echo "이름에 /를 쓸 수 없습니다: $name" >&2; exit 2 ;; esac
+# 같은 이름으로 다시 만들 때 지난 결과(지운 파일)가 남지 않게 새로 만든다.
+rm -rf "out/$name" "out/$name.zip" "out/$name-webstore.zip"
 mkdir -p "out/$name"
 cp -R dist/. "out/$name/"
 cp LICENSE "out/$name/LICENSE"
