@@ -408,6 +408,8 @@ function stalledBody(init, status = 200) {
   return new Response(stream, { status });
 }
 test.afterEach(() => auth.setGoogleFetchLimitForTest());
+// 시험마다 워커 메모리(#335 해제 세대)를 비운다.
+test.beforeEach(() => auth.resetGoogleAuthMemoryForTest());
 
 test("G1 두 번째도 401이면 거기서 멈춘다: 요청 2회, 두 토큰 모두 캐시에서 지우고 다시 연결 안내", async () => {
   const c = install({ tokenReply: (_i, n) => (n === 1 ? FAKE_TOKEN : FAKE_TOKEN_2), fetchReply: unauthorized });
@@ -1130,6 +1132,8 @@ test("G19 해제 도중 서비스 워커 재시작·오프라인·저장 실패"
   }
   // (차) 막힌 상태에서 시작한 요청이 표시를 읽는 사이 다시 연결이 끝나도, 그 연결을 소급하지 않고 보내지 않는다.
   {
+    // 앞 경우들이 같은 가짜 세대 번호(1)를 이 워커에서 풀어 두었으므로 메모리를 비운다(실제 번호는 해제마다 다르다).
+    auth.resetGoogleAuthMemoryForTest();
     const local = new Map([[MARK_KEY, 1]]);
     const read = gate();
     let first = true;
@@ -1203,6 +1207,7 @@ test("G19 해제 도중 서비스 워커 재시작·오프라인·저장 실패"
   }
   // (파) 다시 연결 기록을 저장하는 도중에 시작한 요청은 막힌 상태에서 시작한 것이라 보내지 않는다.
   {
+    auth.resetGoogleAuthMemoryForTest();
     const local = new Map([[MARK_KEY, 1]]);
     const hold = gate();
     const read = gate();
@@ -1284,6 +1289,38 @@ test("G19 해제 도중 서비스 워커 재시작·오프라인·저장 실패"
     assert.equal(apiCalls(ca).length, 1, "(너) 이미 풀린 세대에서 시작한 요청은 보낸다");
     hold.open();
     await slow;
+  }
+  // (더) 다시 연결 기록을 local에 못 쓰면(연결 실패를 알림) 워커가 다시 떠도 풀리지 않는다(session에는 다시 연결 기록을 두지 않는다).
+  {
+    const local = new Map([[MARK_KEY, 7]]);
+    const session = new Map([[MARK_KEY, 7]]);
+    install({ local, session, reconnectSetFails: true });
+    await rejectsWith(auth.connectGoogle(), MARK_NOT_CLEARED);
+    auth.resetGoogleAuthMemoryForTest();
+    const c = install({ local, session });
+    await rejectsWith(auth.googleFetch("/v4/x", { method: "PUT", body: "{}" }), DISCONNECTED);
+    assert.equal(c.fetch.length, 0, "(더) 워커 재시작 뒤 쓰기 0회");
+  }
+  // (러) 곳마다 따로 본다: session에 풀린 옛 세대(번호가 더 큼, 시스템 시각이 뒤로 감)가 있어도 local의 새 해제는 막는다.
+  {
+    const local = new Map([[MARK_KEY, 5]]);
+    const session = new Map([[MARK_KEY, 9]]);
+    local.set(RECON_PREFIX + 9, 1);
+    const c = install({ local, session });
+    await rejectsWith(auth.googleFetch("/v4/x", { method: "PUT", body: "{}" }), DISCONNECTED);
+    assert.equal(c.fetch.length, 0, "(러) 쓰기 0회");
+  }
+  // (머) local과 session의 해제 세대가 다르면 연결은 둘 다 풀고, 브라우저를 다시 켜(session이 비어도) 다시 막히지 않는다.
+  {
+    const local = new Map([[MARK_KEY, 3]]);
+    const session = new Map([[MARK_KEY, 4]]);
+    install({ local, session });
+    await auth.connectGoogle();
+    assert.equal(local.has(RECON_PREFIX + 3) && local.has(RECON_PREFIX + 4), true, "(머) 두 세대 모두 기록");
+    auth.resetGoogleAuthMemoryForTest();
+    const c = install({ local, session: new Map() });
+    await auth.googleFetch("/v4/x");
+    assert.equal(c.fetch.length, 1, "(머) 브라우저를 다시 켜도 연결된 채다");
   }
   // (아) 연결 때 기록을 남기지 못하면(실패를 알림) 이 워커에서는 저장소와 관계없이 계속 막는다.
   {
