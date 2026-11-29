@@ -47,7 +47,8 @@ import { DONE, STALE, logToolFail, type RecordRun, type ToolCallContext } from "
 import { rememberPage, scheduleRepeat, type SpecialToolDeps } from "./specialTools";
 import { finishHandoff, handOff, type HandedOff, type HandoffDeps } from "./handoffFlow";
 import { ConversationGrants } from "./grants";
-import { TOOL_ARGS_JSON_ERROR, parseToolArgsJson } from "@/lib/toolArgBounds";
+import { TOOL_ARGS_JSON_ERROR, UNREGISTERED_TOOL_ERROR, isRegisteredName, parseToolArgsJson } from "@/lib/toolArgBounds";
+import { toolArgsSchemas } from "@/lib/schemas";
 
 import { isManualSite } from "@/lib/manualSites";
 import { decideApproval, withoutChatGrant, type ApprovalDecision } from "@/lib/approvalDecision";
@@ -1248,6 +1249,13 @@ export class ChatAgent {
       this.noteRebases(callId);
       record(toolName, key, false, `error:${msg}`, msg, failCode ? { failCode } : {});
     };
+
+    // 등록되지 않은 이름은 인자를 읽기 전에 고정 문구로 실패시킨다(이름은 모델이 준 글자라 오류 글·로그에 넣지 않음, #43·#334).
+    if (!isRegisteredName(toolArgsSchemas, toolName)) {
+      debugLog("tool:result", "unregistered tool fail");
+      failCall(UNREGISTERED_TOOL_ERROR, "unregistered");
+      return true;
+    }
 
     let parsedArgs: unknown;
     try {

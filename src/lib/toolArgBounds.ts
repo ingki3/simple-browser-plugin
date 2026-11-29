@@ -111,10 +111,14 @@ function declaredOver(schema: z.ZodTypeAny, value: unknown): string | null {
       }
       case z.ZodFirstPartyTypeKind.ZodRecord: {
         if (!isPlainObject(v)) break;
-        const items = Object.values(v);
+        // 키를 세다가 상한을 넘는 순간 멈춘다(값 배열을 만들지 않는다).
         const cap = recordCaps.get(s);
-        if (cap && items.length > cap.max) return cap.message;
-        for (const item of items) stack.push({ schema: def.valueType as z.ZodTypeAny, value: item, path });
+        let keys = 0;
+        for (const key in v) {
+          if (!Object.prototype.hasOwnProperty.call(v, key)) continue;
+          if (cap && ++keys > cap.max) return cap.message;
+          stack.push({ schema: def.valueType as z.ZodTypeAny, value: v[key], path });
+        }
         break;
       }
       case z.ZodFirstPartyTypeKind.ZodString: {
@@ -195,6 +199,12 @@ export function toolArgIssueText(schema: z.ZodTypeAny, error: z.ZodError): strin
   });
   if (error.issues.length > MAX_TOOL_ARG_ISSUES) lines.push(`(문제 ${error.issues.length - MAX_TOOL_ARG_ISSUES}개 더 있음)`);
   return lines.join("\n");
+}
+
+// 모델이 준 도구 이름이 표에 등록된 이름인지(상속 속성 제외). 아니면 이름을 오류 글·로그에 넣지 않고 고정 문구로 실패시킨다.
+export const UNREGISTERED_TOOL_ERROR = "등록되지 않은 도구입니다. 도구 선언에 있는 이름만 쓰세요.";
+export function isRegisteredName(table: object, name: unknown): boolean {
+  return typeof name === "string" && Object.prototype.hasOwnProperty.call(table, name);
 }
 
 // 모델이 준 인자 글(JSON)을 읽는다. 문법 오류 글(JSON.parse의 오류)에는 원문 일부가 들어가므로 쓰지 않고

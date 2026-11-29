@@ -12,6 +12,8 @@ import {
   withMaxKeys,
   parseToolArgsJson,
   TOOL_ARGS_JSON_ERROR,
+  UNREGISTERED_TOOL_ERROR,
+  isRegisteredName,
 } from "../src/lib/toolArgBounds.ts";
 import { sendToTelegramArgs } from "../src/lib/telegramSendArgs.ts";
 import { sendToKakaoArgs } from "../src/lib/kakaoSendArgs.ts";
@@ -73,6 +75,36 @@ test("인자 JSON 문법 오류는 원문 없이 고정 문구로 알린다", ()
   assert.deepEqual(parseToolArgsJson(""), { ok: true, value: {} });
   assert.deepEqual(parseToolArgsJson(undefined), { ok: true, value: {} });
   assert.deepEqual(parseToolArgsJson('{"a":1}'), { ok: true, value: { a: 1 } });
+});
+
+test("등록되지 않은 도구 이름은 상속 속성·문자열 아닌 값까지 거절하고, 고정 문구에 이름이 없다", () => {
+  const table = { send_to_kakao: 1, fill_form_fields: 1 };
+  assert.equal(isRegisteredName(table, "send_to_kakao"), true);
+  assert.equal(isRegisteredName(table, SECRET), false);
+  assert.equal(isRegisteredName(table, "toString"), false);
+  assert.equal(isRegisteredName(table, "__proto__"), false);
+  assert.equal(isRegisteredName(table, undefined), false);
+  assert.ok(!UNREGISTERED_TOOL_ERROR.includes(SECRET));
+});
+
+test("withMaxKeys 상한은 키를 세다 넘는 순간 멈춘다(값을 읽지 않음)", () => {
+  let reads = 0;
+  const values = {};
+  for (let i = 0; i < 50_000; i++) {
+    Object.defineProperty(values, `k${i}`, {
+      enumerable: true,
+      get() {
+        reads++;
+        return "v";
+      },
+    });
+  }
+  const schema = z.object({ values: withMaxKeys(z.record(z.string(), z.string()), 10, "많음") }).strict();
+  // 전체 개수 검사는 값 몇 개만 읽고(객체 아닌 값은 쌓지 않음) 상한 안이라 통과한다. record 검사는 11번째 키에서 멈춘다.
+  reads = 0;
+  assert.equal(toolArgSizeError(schema, { values }), "많음");
+  // 전체 개수 검사 50,000번 + record 검사 10번(예전 방식이면 record에서 50,000번 더).
+  assert.equal(reads, 50_000 + 10);
 });
 
 test("키가 아주 많은 객체도 상한에서 바로 멈춘다(값 배열을 만들지 않음)", () => {
