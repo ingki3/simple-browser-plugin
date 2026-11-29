@@ -147,6 +147,16 @@ type TurnOpts = { tabId?: number; site?: string; expect?: TurnExpect; approver?:
 // buildUserContent가 제안 턴의 대상이 바뀐 것을 알릴 때.
 const EXPECT_MISMATCH = Symbol("expect_mismatch");
 
+// 한 요청(턴) 안에서 세는 값. unregistered: 등록되지 않은 도구 이름 → 이 턴 안의 순번(#334, 기록·로그에는 순번만).
+type TurnReads = {
+  documents: number;
+  otherTabs: number;
+  telegramSends: number;
+  kakaoSends: number;
+  tabLinkReads: number;
+  unregistered?: Map<string, number>;
+};
+
 export class ChatAgent {
   private history: OpenRouterMessage[] = [];
   // 도구 호출의 내부 키를 만드는 값(#221): 대화마다 난수, 호출마다 순번.
@@ -156,8 +166,6 @@ export class ChatAgent {
     return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
   })();
   private callSeq = 0;
-  // 등록되지 않은 도구 이름 → 이 턴 안의 순번(#334, 턴 시작에 비움). 헛돌기 감지가 이름마다 따로 세게 하되, 기록·로그에는 순번만 쓴다.
-  private unregisteredIds = new Map<string, number>();
   private apiKey: string | null = null;
   private model: ModelId | null = null;
   // 로컬·호환 서버의 정규화한 기본 주소(#193). 이 대화가 보내는 대상(targetKey)의 일부.
@@ -1215,7 +1223,7 @@ export class ChatAgent {
     turn: number,
     turnTab: TurnTab,
     record: RecordRun,
-    reads: { documents: number; otherTabs: number; telegramSends: number; kakaoSends: number; tabLinkReads: number },
+    reads: TurnReads,
   ): Promise<boolean> {
     const toolName = fc.function.name as ToolName;
     // 경로 레시피(#297) 턴 제외 4·5번: 관측 전용이 아닌 호출은 "허락 없는 자동 실행"에서 카드 없이 실행됐을 때만(그림자 판정,
@@ -1235,7 +1243,7 @@ export class ChatAgent {
     turn: number,
     turnTab: TurnTab,
     record: RecordRun,
-    reads: { documents: number; otherTabs: number; telegramSends: number; kakaoSends: number; tabLinkReads: number },
+    reads: TurnReads,
     shadow: { auto: boolean },
   ): Promise<boolean> {
     const toolName = fc.function.name as ToolName;
@@ -1261,10 +1269,12 @@ export class ChatAgent {
       this.history.push({ role: "tool", tool_call_id: modelCallId, name: toolName, content: this.toolContent(turnTab, { error: UNREGISTERED_TOOL_ERROR }) });
       this.noteRebases(callId);
       // 이름마다 순번을 주고 인자는 지문으로만 비교해, 이름·인자가 다른 호출을 같은 호출의 반복으로 보지 않게 한다.
-      let seq = this.unregisteredIds.get(String(fc.function.name));
+      // 순번표는 이 요청(턴)의 reads에 둔다 — 헛돌기 판정이 이 턴의 기록만 보고, 끝난 턴이 새 턴의 표를 건드리지 않게.
+      const ids = (reads.unregistered ??= new Map<string, number>());
+      let seq = ids.get(String(fc.function.name));
       if (seq === undefined) {
-        seq = this.unregisteredIds.size + 1;
-        this.unregisteredIds.set(String(fc.function.name), seq);
+        seq = ids.size + 1;
+        ids.set(String(fc.function.name), seq);
       }
       record(`${UNREGISTERED_TOOL_ID} #${seq}`, fingerprint(fc.function.arguments ?? ""), false, `error:${UNREGISTERED_TOOL_ERROR}`, UNREGISTERED_TOOL_ERROR);
       return true;
@@ -2069,8 +2079,6 @@ export class ChatAgent {
     let limit = maxToolHops;
     // 이번 요청에서 실행을 마친 도구 호출(헛돌기 판정과 이어 가기 카드의 요약).
     const runs: ToolRunRecord[] = [];
-    // 헛돌기 판정은 이 턴의 기록만 보므로 미등록 이름의 순번표도 턴마다 새로 시작한다(이름을 턴 뒤에 남기지 않음).
-    this.unregisteredIds.clear();
     const record: RecordRun = (tool, argsKey, ok, result, summary, extra = {}) => {
       runs.push({
         tool,
@@ -2084,7 +2092,7 @@ export class ChatAgent {
       });
     };
     // 승인 카드를 연달아 띄워 습관적으로 허용하게 만드는 것을 막는다.
-    const reads = { documents: 0, otherTabs: 0, telegramSends: 0, kakaoSends: 0, tabLinkReads: 0 };
+    const reads: TurnReads = { documents: 0, otherTabs: 0, telegramSends: 0, kakaoSends: 0, tabLinkReads: 0 };
     // 생각만 하다 응답 상한에 걸려 빈 답이 나오면 생각을 줄여 한 번 더 시도한다(턴마다 한 번).
     let lengthRetried = false;
     let lowReasoning = false;

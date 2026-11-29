@@ -16,11 +16,11 @@ beforeEach(() => {
 
 const reads = () => ({ documents: 0, otherTabs: 0, telegramSends: 0, kakaoSends: 0, tabLinkReads: 0 });
 
-async function call(agent, name, args) {
+async function call(agent, name, args, turnReads = reads()) {
   const runs = [];
   const record = (tool, argsKey, ok, result, summary) => runs.push({ tool, argsKey, ok, result, summary });
   const fc = { id: `m-${name}`, type: "function", function: { name, arguments: args } };
-  const done = await agent.handleCall(fc, agent.currentTurn, { tabId: 1 }, record, reads());
+  const done = await agent.handleCall(fc, agent.currentTurn, { tabId: 1 }, record, turnReads);
   return { done, runs };
 }
 
@@ -46,12 +46,30 @@ test("미등록 도구: 패널 결과 줄은 고정 이름·고정 문구, 기�
   assert.ok(!last.content.includes(SECRET), "모델에게 가는 오류 글에도 이름·인자가 없다");
 });
 
-test("이름이 다른 미등록 호출은 다른 식별자로, 같은 이름·같은 인자는 같은 식별자·키로 기록한다", async () => {
+test("한 턴 안에서 이름이 다른 미등록 호출은 다른 식별자로, 같은 이름·같은 인자는 같은 식별자·키로 기록한다", async () => {
   const agent = new ChatAgent({ postMessage: () => {} });
-  const a1 = (await call(agent, "nope_a", "{}")).runs[0];
-  const b1 = (await call(agent, "nope_b", "{}")).runs[0];
-  const a2 = (await call(agent, "nope_a", "{}")).runs[0];
+  const turn = reads();
+  const a1 = (await call(agent, "nope_a", "{}", turn)).runs[0];
+  const b1 = (await call(agent, "nope_b", "{}", turn)).runs[0];
+  const a2 = (await call(agent, "nope_a", "{}", turn)).runs[0];
   assert.notEqual(a1.tool, b1.tool);
   assert.equal(a1.tool, a2.tool);
   assert.equal(a1.argsKey, a2.argsKey);
+  const b2 = (await call(agent, "nope_b", "{}", turn)).runs[0];
+  assert.equal(b1.tool, b2.tool);
+});
+
+test("순번표는 턴(reads)마다 따로라 다른 턴이 이 턴의 순번을 바꾸지 못한다", async () => {
+  const agent = new ChatAgent({ postMessage: () => {} });
+  const newTurn = reads();
+  const a = (await call(agent, "nope_a", "{}", newTurn)).runs[0];
+  const b = (await call(agent, "nope_b", "{}", newTurn)).runs[0];
+  // 끝난(또는 늦게 도는) 다른 턴의 호출은 제 표만 쓴다.
+  const oldTurn = reads();
+  await call(agent, "nope_z", "{}", oldTurn);
+  const b2 = (await call(agent, "nope_b", "{}", newTurn)).runs[0];
+  assert.notEqual(a.tool, b.tool);
+  assert.equal(b2.tool, b.tool);
+  assert.equal(newTurn.unregistered.size, 2);
+  assert.equal(oldTurn.unregistered.size, 1);
 });
