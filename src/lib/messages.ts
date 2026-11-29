@@ -379,6 +379,8 @@ export type BgToPanel =
       summary: string;
       // 사용자가 카드에서 취소한 호출(#130). 패널이 실패와 구분해 보인다.
       cancelled?: boolean;
+      // 패널에서 멈춘 뒤에 끝난 호출의 결과(#336). 다음 요청의 답이 스트리밍 중이면 패널이 그 답 앞에 넣는다(답을 가르지 않게).
+      late?: boolean;
     }
   // 이 대화에서 허락한 도구와 범위(download_images는 저장 폴더). 바뀔 때와 요청을 시작할 때 보낸다(#53).
   | { kind: "chat_grants"; grants: Array<{ tool: ToolName; scope: string }> }

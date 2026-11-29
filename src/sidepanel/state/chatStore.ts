@@ -105,6 +105,7 @@ interface ChatState {
   setChatGrants: (grants: Array<{ tool: ToolName; scope: string }>) => void;
   setTaskActive: (active: boolean) => void;
   addToolResult: (m: Extract<ChatMessage, { type: "tool_result" }>) => void;
+  addLateToolResult: (m: Extract<ChatMessage, { type: "tool_result" }>) => void;
   addError: (message: string, extra?: { detail?: string; action?: "settings" | "usage"; usageUrl?: string }) => void;
   addInfo: (title: string, message: string) => void;
   // 대화 밖 동작(기억하기 버튼)의 안내: 응답 중이면 스트리밍 중인 답 앞에 넣는다.
@@ -242,6 +243,10 @@ export const useChatStore = create<ChatState>((set) => ({
 
   addToolResult: (m) =>
     set((s) => ({ messages: [...closeStreamingBubbles(s.messages), m] })),
+
+  // 멈춘 뒤 끝난 호출의 결과(#336): 스트리밍 중인 답은 닫지 않고 그 앞에 넣는다.
+  addLateToolResult: (m) =>
+    set((s) => ({ messages: beforeStreaming(s.messages, m) })),
 
   addError: (message, extra) =>
     set((s) => {

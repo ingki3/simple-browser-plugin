@@ -135,6 +135,8 @@ export async function installKakao(h) {
             template = JSON.parse(p.get("template_object") ?? "null");
           } catch {}
           kk.memo.push({ url: u, method: init?.method, auth, keys: [...p.keys()], template });
+          // 요청의 중단 신호(#336 — 멈춤이 워커에 닿았는지 시나리오가 본다). __kk 밖에 둔다(__kk는 값만 담아 읽어 온다).
+          globalThis.__kkMemoSignal = init?.signal ?? null;
           if (kk.holdMemo) {
             kk.memoWaiting += 1;
             await globalThis.__kkGates.memo.promise;
@@ -284,6 +286,8 @@ export default [
             await waitUntil(async () => (await kk(h)).memoWaiting >= 2, { label: "둘째 조각이 대역에 도착" });
             // 둘째 조각의 응답을 기다리는 동안 멈춘다(대역 응답은 중단 신호로 풀리지 않는다 — 풀면 그 조각은 간 것이다).
             await h.panel.click("button.composer-btn.danger");
+            // 워커가 멈춤을 처리해 둘째 조각의 요청 신호가 끊긴 뒤에 그 응답을 푼다(먼저 풀면 셋째 조각이 갈 수 있다).
+            await waitUntil(() => h.sw.evaluate(() => globalThis.__kkMemoSignal?.aborted === true), { label: "멈춤이 워커에 닿음" });
             await h.sw.evaluate(() => {
               globalThis.__kk.holdMemo = false;
               globalThis.__kkRelease("memo");

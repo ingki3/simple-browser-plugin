@@ -130,6 +130,9 @@ export interface AgentSink {
 }
 // send_to_telegram(#210): 원격 대화에서는 답이 이미 그 채널로 가고, 원격 요청이 연결한 텔레그램으로 글을 내보내지 않게(작업을 맡긴 뒤에도).
 // read_links_in_tabs(#293): 로그인된 탭으로 링크를 여는 것은 사용자가 링크를 누른 것과 같아 원격 요청으로는 하지 않는다(맡긴 뒤에도).
+// 늦은 결과 줄(#336)을 기다리는 멈춘 턴의 수 상한(턴마다 보내기는 한 번에 하나라 몇 개면 충분하다).
+const MAX_STOPPED_TURNS = 8;
+
 // send_to_kakao(#310): 원격 요청이 사용자의 카카오톡으로 글을 내보내지 않게(텔레그램과 같다).
 const REMOTE_BLOCKED_TOOLS: ReadonlySet<ToolName> = new Set<ToolName>(["sign_in", "open_saved_link", "schedule_repeat_task", "remember_page", "send_to_telegram", "send_to_kakao", "read_links_in_tabs"]);
 const MAX_OTHER_TAB_READS_PER_TURN = 2;
@@ -170,8 +173,9 @@ export class ChatAgent {
   // 턴마다 증가. 중단되거나 새 턴에 밀린 루프는 자기 번호가 현재 값과 달라지므로
   // 늦게 끝난 도구 결과를 대화 기록에 쓰지 않고 빠진다.
   private currentTurn = 0;
-  // 패널에서 멈춘 턴(stopByUser, #336). abort가 지운다.
-  private stoppedTurn: number | null = null;
+  // 패널에서 멈춘 턴들(stopByUser, #336). 같은 대화에서 여러 번 멈춰도 앞 턴의 늦은 결과를 잃지 않게 모아 둔다(최근 MAX_STOPPED_TURNS개).
+  // 패널 멈춤이 아닌 abort(새 대화·연결 끊김·작업 전환)가 모두 지운다.
+  private stoppedTurns = new Set<number>();
   // 토큰 사용량(#126): 턴마다의 합계(턴 번호 → 합계, 그 턴이 끝날 때 남기고 지움)와 대화 누계. 누계는 기록을 비울 때 새 객체로
   // 바꾼다 — 끝나지 않은 옛 턴은 시작할 때 붙잡은 옛 누계에 더한다.
   private turnUsage = new Map<number, { total: UsageTotal; conversation: UsageTotal | null; start: number }>();
@@ -335,13 +339,14 @@ export class ChatAgent {
   // 패널의 멈춤 버튼(abort_stream). 멈춘 턴을 기억해 두고, 그 턴의 카카오 보내기가 멈춘 뒤에 끝나면 결과 줄(이미 간 조각 수)만
   // 패널에 남긴다(#336, reportAfterStop). 다른 중단(새 대화·연결 끊김·작업 전환)은 abort가 이 표시를 지워 다른 대화에 줄이 붙지 않게 한다.
   stopByUser(): void {
-    const turn = this.currentTurn;
+    const stopped = new Set(this.stoppedTurns).add(this.currentTurn);
     this.abort();
-    this.stoppedTurn = turn;
+    while (stopped.size > MAX_STOPPED_TURNS) stopped.delete(stopped.values().next().value as number);
+    this.stoppedTurns = stopped;
   }
 
   abort(): void {
-    this.stoppedTurn = null;
+    this.stoppedTurns = new Set();
     this.currentTurn += 1;
     this.cancelInFlight();
     this.stopTranslations();
@@ -1993,11 +1998,13 @@ export class ChatAgent {
 
   // 패널에서 멈춘 뒤에 끝난 카카오 보내기(#336): 몇 개가 이미 갔는지(또는 다 갔는지·갔는지 모르는지) 사용자가 알 수 있게 결과 줄만
   // 패널에 보낸다. 턴은 이미 끝났으므로 기록·모델에는 넣지 않는다(다른 늦은 결과와 같다). 문구는 kakaoSendErrorText·실행 요약의 고정 문구다
-  // (보낸 글·응답 원문·토큰 없음). 패널 멈춤이 아닌 중단(새 대화·연결 끊김)이면 stoppedTurn이 지워져 보내지 않는다.
+  // (보낸 글·응답 원문·토큰 없음). 패널 멈춤이 아닌 중단(새 대화·연결 끊김)이면 stoppedTurns가 지워져 보내지 않는다.
+  // late: 그 사이 시작한 다음 요청의 답이 스트리밍 중이어도 그 답을 가르지 않게 패널이 답 앞에 넣는다.
   private reportAfterStop(turn: number, callId: string, toolName: ToolName, ok: boolean, summary: string): void {
-    if (toolName !== "send_to_kakao" || this.stoppedTurn !== turn) return;
+    if (toolName !== "send_to_kakao" || !this.stoppedTurns.has(turn)) return;
+    this.stoppedTurns.delete(turn);
     debugLog("tool:result_after_stop", `${toolName} ${ok ? "ok" : "fail"}`);
-    this.send({ kind: "tool_result", callId, toolName, ok, summary });
+    this.send({ kind: "tool_result", callId, toolName, ok, summary, late: true });
   }
 
   // 같은 호출의 같은 실패 반복(#318): 방금 기록한 호출이 같은 도구·같은 인자로 같은 종류의 실패를 거듭했으면, 이 호출이 남긴
