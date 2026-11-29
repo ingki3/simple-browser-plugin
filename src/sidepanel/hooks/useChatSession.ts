@@ -156,8 +156,6 @@ export function useChatSession() {
           });
           return;
         case "tool_result":
-          // 멈춘 뒤 끝난 호출의 결과(#336)는 멈춘 대화가 지금 대화일 때만 보인다(대화를 바꾼 사이 도착한 옛 대화의 줄은 버린다).
-          if (msg.late === true && msg.conversationId !== s.conversationId) return;
           // 손 넘기기 카드는 사용자가 페이지에서 대상을 누르면 백그라운드가 먼저 끝낸다. 결과가 오면 열린 카드를 닫는다.
           if (s.messages.some((m) => m.type === "tool_pending" && m.callId === msg.callId && m.resolved === null)) {
             s.resolveToolPending(msg.callId, msg.ok ? "approved" : "cancelled");
@@ -434,7 +432,7 @@ export function useChatSession() {
 
   const abortStream = () => {
     localDebug("abort_stream");
-    send({ kind: "abort_stream", conversationId: useChatStore.getState().conversationId });
+    send({ kind: "abort_stream" });
     useChatStore.getState().abortLocal();
   };
 
