@@ -225,21 +225,21 @@ chrome.windows.onRemoved.addListener((windowId) => {
   void (async () => {
     await uiWindowsReady;
     const popup = bindingOfPopup(windowId);
+    // 알림(작업 멈춤)은 저장을 기다리기 전에 보낸다(#349 — 저장하는 사이 도구가 실행되지 않게).
     if (popup) {
       bindings = bindings.filter((b) => b.popupWindowId !== windowId);
-      await save();
       debugLog("ui:popup_closed", `창 ${windowId}`);
       emit({ kind: "popup_closed", binding: popup });
     }
     const bound = bindings.filter((b) => b.browserWindowId === windowId && !b.detached);
     if (bound.length) {
       bindings = bindings.map((b) => (b.browserWindowId === windowId ? { ...b, detached: true } : b));
-      await save();
       for (const b of bound) {
         debugLog("ui:browser_closed", `브라우저 창 ${windowId} · 팝업 ${b.popupWindowId}`);
         emit({ kind: "browser_closed", binding: { ...b, detached: true } });
       }
     }
+    if (popup || bound.length) await save();
   })();
 });
 

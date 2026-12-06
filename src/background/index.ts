@@ -252,11 +252,25 @@ async function openPopupFromAction(windowId: number): Promise<void> {
     await openPopupWindow(windowId);
     return;
   }
-  const links = [...panelLinks].filter((l) => {
-    const s = l.surface();
-    return !!s && s.kind !== "popup" && s.windowId === windowId && l.active() && !l.moving;
-  });
-  const panel = links.find((l) => l.surface()?.kind === "sidepanel") ?? links[0];
+  const findPanel = () => {
+    const links = [...panelLinks].filter((l) => {
+      const s = l.surface();
+      return !!s && s.kind !== "popup" && s.windowId === windowId && l.active() && !l.moving;
+    });
+    return links.find((l) => l.surface()?.kind === "sidepanel") ?? links[0];
+  };
+  let panel: PanelLink | undefined = findPanel();
+  // 그 창의 패널이 다시 연결하는 중이면(#243 — 쉬던 대화를 보관함에 둠) 잠깐 기다렸다가 그 패널을 거쳐 옮긴다(빈 팝업을 먼저 열면
+  // 다시 연결한 패널이 대화를 잇지 못한다).
+  if (!panel && parked.some((v) => v.key === `sidepanel:${windowId}` || v.key === `tab:${windowId}`)) {
+    for (let i = 0; i < 30 && !panel; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      // 다시 연결한 패널이 화면을 정하고 대화를 이어 받은(대화 객체가 붙은) 뒤에 옮긴다.
+      const p = findPanel();
+      panel = p?.agent() ? p : undefined;
+    }
+    panel ??= findPanel();
+  }
   if (panel) {
     try {
       panel.port.postMessage({ kind: "move_request" } satisfies BgToPanel);
@@ -795,11 +809,13 @@ chrome.runtime.onConnect.addListener((port) => {
     },
     restore: (h, message) => {
       link.moving = null;
+      // 패널이 "옮기는 중"을 먼저 풀어야 쌓인 출력(저장 카드 등)을 받는다.
+      post({ kind: "move_failed", conversationId: h.conversationId, message });
+      h.agent?.unbindTurn();
       h.buffer.drainTo((m) => port.postMessage(m));
       agent = h.agent;
       activeConversationId = h.agent ? h.conversationId : null;
       if (h.agent) h.agent.attachPort(port);
-      post({ kind: "move_failed", conversationId: h.conversationId, message });
       link.notifySurface();
     },
     claim: (h) => {

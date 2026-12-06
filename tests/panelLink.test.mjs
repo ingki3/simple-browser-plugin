@@ -95,3 +95,11 @@ test("resumeNeeded: 끊긴 순간 같은 대화에 보낸 요청이 있었을 �
   // 끊긴 뒤 새 대화로 바꿨으면 잇지 않는다.
   assert.equal(resumeNeeded({ conversationId: "c1", hadConversation: true }, "c2"), false);
 });
+
+test("ParkedConversations.some: 꺼내지 않고 조건에 맞는 보관이 있는지만 본다(#349)", () => {
+  const p = new ParkedConversations();
+  p.put("c1", { key: "sidepanel:1" }, 0);
+  assert.equal(p.some((v) => v.key === "sidepanel:1"), true);
+  assert.equal(p.some((v) => v.key === "tab:2"), false);
+  assert.equal(p.size, 1);
+});

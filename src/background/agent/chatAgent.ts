@@ -386,6 +386,11 @@ export class ChatAgent {
     if ("tabId" in this.turnTab) this.turnTab.boundWindowId = windowId;
   }
 
+  // 옮기기를 되돌릴 때(#349): 패널 대화로 돌아오니 창 제한을 푼다(패널 요청은 지금처럼 창에 묶지 않는다).
+  unbindTurn(): void {
+    if ("tabId" in this.turnTab) delete this.turnTab.boundWindowId;
+  }
+
   // 묶음이 깨짐(#349 — 묶인 창 닫힘·작업 탭이 다른 창으로 옮겨짐·옮기다 넘침): 진행 중인 것을 멈추고 턴 탭·따라가기 상태를 버린다
   // (다음 턴이 깨진 따라가기를 이어 받지 않게). 진행 중이었으면 화면에 turn_stopped(응답 중 표시·미결 카드 정리 + 안내)를 보낸다.
   breakBinding(title: string, message: string): boolean {

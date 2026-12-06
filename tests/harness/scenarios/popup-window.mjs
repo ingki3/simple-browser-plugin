@@ -420,6 +420,33 @@ export default [
       }
     },
   },
+  {
+    name: "패널이 다시 연결하는 중에 아이콘(팝업 모드)을 누르면 그 패널의 대화를 이어 받아 팝업으로 옮긴다",
+    pages: { "/w1": W1_PAGE },
+    async run(h) {
+      await setup(h);
+      await h.settings({ toolbarOpens: "popup" });
+      try {
+        await h.tab.goto(`${h.base}/w1`);
+        await h.tab.bringToFront();
+        await h.turn([{ text: "첫 답" }], { noReload: true, text: "첫 요청 재연결" });
+        const W = await windowOfTab(h, h.tab);
+        const { popup } = await waitPopupPage(h, () =>
+          h.sw.evaluate((id) => {
+            globalThis.__sbpPorts.dropPanelPorts();
+            return globalThis.__sbpPorts.openFromAction(id);
+          }, W),
+        );
+        await waitUntil(async () => (await popup.locator(".bubble-user").allInnerTexts()).some((t) => t.includes("첫 요청 재연결")), { label: "팝업에 앞 대화" });
+        const r = await h.turn([describe, { text: "끝" }], { panel: popup, noReload: true, text: "둘째" });
+        expect(okResult(r, "describe_page").title === "W1 페이지", "팝업에서 이어서 요청");
+        const req = await h.sw.evaluate(() => JSON.stringify(globalThis.__modelReqs?.at(-1)?.body?.messages ?? []));
+        expect(req.includes("첫 요청 재연결"), "모델 기록에 앞 요청이 이어진다");
+      } finally {
+        await cleanup(h);
+      }
+    },
+  },
 ];
 
 void Fail;
