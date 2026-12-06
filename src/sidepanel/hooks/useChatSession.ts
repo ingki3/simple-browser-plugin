@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef } from "react";
 import { PROVIDER_LINKS } from "@/lib/providerLinks";
 import { PORT_NAME, type BgToPanel, type PanelToBg, type ToolName } from "@/lib/messages";
 import { useChatStore, type ChatSnapshot } from "../state/chatStore";
-import { surfaceInfo, updateBrowserWindow } from "../surface";
+import { surfaceInfo, updateSurface } from "../surface";
 import { acceptResume, disconnectDetail, heartbeatLate, LostNotice, resumeNeeded, type DropSnapshot } from "@/lib/panelLink";
 
 const HEARTBEAT_MS = 20_000;
@@ -43,6 +43,8 @@ export function useChatSession() {
     let alive = true;
     let heartbeat: ReturnType<typeof setInterval> | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    // 옮기는 중에 받은 화면 상태(#349). 옮기기가 되돌아오면(move_failed) 그때 반영한다.
+    let pendingSurface: Extract<BgToPanel, { kind: "surface_state" }> | null = null;
     // 연결 세대(#243): 연결마다 올리고, 옛 포트의 늦은 메시지·끊김은 무시한다.
     let gen = 0;
     let connectedOnce = false;
@@ -88,9 +90,13 @@ export function useChatSession() {
 
       switch (msg.kind) {
         case "surface_state": {
-          // 화면 상태(#349). 옮기는 중이면 옮기기 답(move_done·move_failed)이 정한다.
-          if (s.surfaceMode === "moving") return;
-          updateBrowserWindow(msg.browserWindowId);
+          // 화면 상태(#349). 옮기는 중이면 두었다가 옮기기 답(move_failed)에서 반영한다(move_done이면 쉬는 화면).
+          if (s.surfaceMode === "moving") {
+            pendingSurface = msg;
+            return;
+          }
+          pendingSurface = null;
+          updateSurface(msg.role, msg.browserWindowId);
           if (msg.active) {
             // 다른 화면이 맡던 사이 이 화면의 대화는 끝났다 — 다시 맡으면 새 대화로 시작한다.
             if (s.surfaceMode === "inactive") {
@@ -115,6 +121,7 @@ export function useChatSession() {
           }
           return;
         case "move_done": {
+          pendingSurface = null;
           pushPanelDebug("move:done");
           s.setSurfaceMode("inactive", "popup_open");
           // Chrome 141 이상이면 사이드 패널을 닫는다(낮은 버전은 "팝업 창에서 사용 중"을 보인다).
@@ -134,6 +141,12 @@ export function useChatSession() {
             s.reset();
           }
           s.addInfo("팝업 창으로 옮기지 못했습니다", msg.lost ? `${msg.message} 진행 중이던 대화는 멈췄습니다. 새 대화로 다시 요청해 주세요.` : msg.message);
+          // 옮기는 사이 받은 화면 상태(다른 화면이 맡게 됨 등)를 이제 반영한다.
+          if (pendingSurface) {
+            const p = pendingSurface;
+            pendingSurface = null;
+            onMessage(p);
+          }
           return;
         case "move_request":
           // 아이콘(팝업 모드)이 이 패널의 대화를 팝업 창으로 옮기자고 한다(#349).
@@ -548,6 +561,10 @@ export function useChatSession() {
   const moveToPopup = () => {
     const s = useChatStore.getState();
     if (s.surfaceMode !== "normal" || surfaceInfo().kind === "popup") return;
+    if (s.localPending > 0) {
+      s.addInfo("팝업 창으로 옮기지 못했습니다", "이 페이지 기억하기를 처리하는 중입니다. 잠시 뒤 다시 눌러 주세요.");
+      return;
+    }
     s.setSurfaceMode("moving");
     localDebug("move:begin");
     const port = portRef.current ?? ensureRef.current("즉석");

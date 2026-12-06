@@ -24,6 +24,7 @@ export function RememberPageButton({ tab }: { tab: CurrentTab | null }) {
   const click = async () => {
     if (!tab || why) return;
     setBusy(true);
+    useChatStore.getState().bumpLocalPending(1);
     try {
       const res = (await chrome.runtime.sendMessage({ kind: "remember_current_page", windowId: tab.windowId, tabId: tab.tabId, url: tab.url })) as
         | { ok: boolean; data?: { offer: PageOfferData } | { refused: string } | { already: { id: string; name: string } }; error?: string }
@@ -37,6 +38,7 @@ export function RememberPageButton({ tab }: { tab: CurrentTab | null }) {
       addNote("이 페이지를 기억하지 못했습니다", err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
+      useChatStore.getState().bumpLocalPending(-1);
     }
   };
 

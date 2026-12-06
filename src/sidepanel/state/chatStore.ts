@@ -104,6 +104,9 @@ interface ChatState {
   snapshot: () => ChatSnapshot;
   hydrate: (snap: ChatSnapshot) => void;
   setChoicePicked: (callId: string, ids: string[]) => void;
+  // 화면에서 보낸 뒤 대화에 카드를 더할 응답을 기다리는 수(#349 — 이 페이지 기억 등. 기다리는 동안은 옮기지 않는다).
+  localPending: number;
+  bumpLocalPending: (d: 1 | -1) => void;
   setOfferCarry: (id: string, carry: { open: boolean; draft: LinkDraft; saved: boolean; drafted: boolean; drafting?: boolean }) => void;
   conversationId: string;
   messages: ChatMessage[];
@@ -166,6 +169,8 @@ const offerCarry = new Map<string, { open: boolean; draft: LinkDraft; saved: boo
 export const useChatStore = create<ChatState>((set, get) => ({
   surfaceMode: "normal",
   inactiveReason: null,
+  localPending: 0,
+  bumpLocalPending: (d) => set((s) => ({ ...s, localPending: Math.max(0, s.localPending + d) })),
   setSurfaceMode: (mode, reason = null) => set((s) => ({ ...s, surfaceMode: mode, inactiveReason: mode === "inactive" ? reason : null })),
   snapshot: () => {
     const s = get();

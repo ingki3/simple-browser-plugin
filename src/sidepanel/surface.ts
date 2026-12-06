@@ -23,9 +23,12 @@ export function onSurfaceWindowChange(fn: () => void): () => void {
   return () => listeners.delete(fn);
 }
 
-export function updateBrowserWindow(windowId: number | null): void {
-  if (info.kind === "popup" || windowId === null || info.browserWindowId === windowId) return;
-  info = { ...info, selfWindowId: windowId, browserWindowId: windowId };
+// role: 백그라운드가 본 이 연결의 화면. 팝업 창이 "탭으로 표시"로 일반 창에 옮겨지면 tab으로 바뀐다(그 창을 쓴다).
+// 팝업으로 남아 있으면 묶인 창은 바뀌지 않는다.
+export function updateSurface(role: "popup" | "sidepanel" | "tab", windowId: number | null): void {
+  if (role === "popup" || windowId === null) return;
+  if (info.kind === role && info.browserWindowId === windowId) return;
+  info = { kind: role, selfWindowId: windowId, browserWindowId: windowId };
   for (const fn of [...listeners]) fn();
 }
 

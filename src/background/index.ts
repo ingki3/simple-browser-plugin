@@ -191,6 +191,10 @@ function handoffSink(h: Handoff): { postMessage: (m: BgToPanel) => void } {
 function failHandoff(h: Handoff, message: string, opts: { noRestore?: boolean } = {}): void {
   if (!handoffs.has(h.id)) return;
   handoffs.delete(h.id);
+  // 옮기기 예약이 풀렸으니 그 창의 다른 연결(옮기는 중에 다시 연결한 패널 등)에 화면 상태를 다시 알린다.
+  queueMicrotask(() => {
+    for (const l of panelLinks) l.notifySurface();
+  });
   if (h.timer !== null) clearTimeout(h.timer);
   debugLog("ui:move_failed", message, "warn");
   const from = h.from;
@@ -240,6 +244,7 @@ function tryClaim(popupWindowId: number): void {
   if (h.timer !== null) clearTimeout(h.timer);
   owner.claim(h);
   finishFrom(h);
+  for (const l of panelLinks) l.notifySurface();
 }
 
 // 아이콘(팝업 모드): 그 창에 팝업이 있으면 포커스만, 대화를 맡은 사이드 패널·탭 패널이 있으면 그 패널에 옮기기를 요청한다
@@ -262,8 +267,11 @@ async function openPopupFromAction(windowId: number): Promise<void> {
   let panel: PanelLink | undefined = findPanel();
   // 그 창의 패널이 다시 연결하는 중이면(#243 — 쉬던 대화를 보관함에 둠) 잠깐 기다렸다가 그 패널을 거쳐 옮긴다(빈 팝업을 먼저 열면
   // 다시 연결한 패널이 대화를 잇지 못한다).
-  if (!panel && parked.some((v) => v.key === `sidepanel:${windowId}` || v.key === `tab:${windowId}`)) {
-    for (let i = 0; i < 30 && !panel; i++) {
+  const parkedHere = () => parked.some((v) => v.key === `sidepanel:${windowId}` || v.key === `tab:${windowId}`);
+  if (!panel && parkedHere()) {
+    // 보관이 남아 있는 동안(최대 보관 기한) 기다린다. 다시 연결한 패널이 이어 받으면 보관에서 빠지고 그 패널을 거쳐 옮긴다.
+    const until = Date.now() + PARK_TTL_MS + 1_000;
+    while (!panel && Date.now() < until && (parkedHere() || findPanel())) {
       await new Promise((r) => setTimeout(r, 100));
       // 다시 연결한 패널이 화면을 정하고 대화를 이어 받은(대화 객체가 붙은) 뒤에 옮긴다.
       const p = findPanel();
@@ -473,6 +481,9 @@ chrome.runtime.onConnect.addListener((port) => {
     if (!surface || disconnected || link.moving) return false;
     if (surface.kind === "popup") return surfaceActive(surface, popupBindings()) && popupOwners.get(surface.popupWindowId) === link;
     if (surface.windowId === null) return false;
+    // 그 창의 대화를 옮기는 중이면(다른 연결 — 같은 패널이 옮기는 중에 다시 연결한 경우 포함) 맡지 않는다.
+    const W = surface.windowId;
+    if ([...handoffs.values()].some((h) => h.browserWindowId === W)) return false;
     return surfaceActive(surface, popupBindings());
   };
 
