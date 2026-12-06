@@ -299,7 +299,12 @@ export type PanelToBg =
   | { kind: "reset_conversation"; conversationId: string }
   | { kind: "heartbeat" }
   // 다시 연결한 패널이 앞 대화를 이어 쓰자고 요청한다(#243 — 같은 패널 문서의 재연결에서, 그 연결의 첫 메시지). gen: 패널의 연결 세대.
-  | { kind: "resume_conversation"; conversationId: string; gen: number };
+  | { kind: "resume_conversation"; conversationId: string; gen: number }
+  // 화면 알림(#349): 연결마다 첫 메시지. windowId는 패널이 본 자기 창(사이드 패널에서 브라우저가 창을 알려 주지 못할 때만 쓴다).
+  | { kind: "surface_hello"; windowId: number | null }
+  // 대화를 팝업 창으로 옮기기(#349). move_begin을 보내기 전에 패널은 화면을 고정한다. move_snapshot은 move_ready를 받은 뒤의 화면 상태.
+  | { kind: "move_begin"; conversationId: string }
+  | { kind: "move_snapshot"; conversationId: string; snapshot: unknown };
 
 export type DebugLevel = "info" | "warn" | "error";
 export interface DebugEvent {
@@ -312,6 +317,17 @@ export interface DebugEvent {
 
 export type BgToPanel =
   | { kind: "assistant_chunk"; text: string }
+  // 화면 상태(#349): 이 화면이 지금 대화를 맡는지. role popup이면 browserWindowId는 묶인 창. reason: 맡지 않는 이유.
+  | { kind: "surface_state"; active: boolean; role: "popup" | "sidepanel" | "tab"; browserWindowId: number | null; reason?: "popup_open" | "detached" | "unknown_window" | "other_owner" }
+  // 옮기기(#349): 패널이 화면 상태를 보내도 된다 / 옮겼다 / 옮기지 못했다(대화는 이 화면에 그대로) / 아이콘에서 옮기기를 요청함.
+  | { kind: "move_ready"; conversationId: string }
+  | { kind: "move_done"; conversationId: string }
+  | { kind: "move_failed"; conversationId: string; message: string }
+  | { kind: "move_request" }
+  // 새 팝업 창이 받은 옮긴 화면 상태(lib/uiSurface.ts SurfaceSnapshot). 이 뒤에 쌓였던 출력이 이어진다.
+  | { kind: "handoff_snapshot"; snapshot: unknown }
+  // 연결이 살아 있는 채 작업을 멈춤(#349 — 묶인 창 닫힘·탭이 다른 창으로 옮겨짐·옮기다 넘침): 응답 중 표시와 미결 카드를 닫고 안내한다.
+  | { kind: "turn_stopped"; title: string; message: string }
   // 연결 직후 서비스 워커 실행 식별자(시작마다 새 값)와 가동 시간(#243 진단).
   | { kind: "port_hello"; workerRun: string; uptimeMs: number }
   // resume_conversation의 답(#243). gen·conversationId는 받은 값 그대로. resumed=false면 reason.
@@ -520,6 +536,13 @@ export interface Settings {
   loginSites: LoginSite[];
   // 음성 입력(#184): 전용 음성 모델(제공자·제공자별 모델·언어). 기본은 꺼짐.
   voiceInput: VoiceInputSettings;
+  // 도구 모음 아이콘을 누르면 열 화면(#349): 사이드 패널(기본) / 팝업 창.
+  toolbarOpens: ToolbarOpens;
+}
+
+export type ToolbarOpens = "sidepanel" | "popup";
+export function isToolbarOpens(v: unknown): v is ToolbarOpens {
+  return v === "sidepanel" || v === "popup";
 }
 
 // 바꾼 필드만 보내는 설정 patch. voiceInput은 하위 필드만(VoiceInputPatch).

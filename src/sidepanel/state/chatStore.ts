@@ -37,6 +37,8 @@ export type ChatMessage =
       choices?: Array<{ id: string; label: string; sub: string }>;
       choiceLimit?: number;
       choiceDefaults?: string[];
+      // 사용자가 카드에서 고른 후보(#349 — 팝업 창으로 옮길 때 함께 간다). 없으면 choiceDefaults로 시작한다.
+      choicePicked?: string[];
       handoff?: boolean;
       // 작업 맡기기 카드(#123).
       task?: { request: string; plan: string; risks: string[] };
@@ -76,7 +78,27 @@ export type ChatMessage =
   | { id: string; type: "error"; message: string; detail?: string; action?: "settings" | "usage"; usageUrl?: string }
   | { id: string; type: "info"; title: string; message: string };
 
+// 이 화면의 상태(#349). normal: 대화를 맡음 · connecting: 팝업 창이 화면 상태를 받기 전 · moving: 팝업 창으로 옮기는 중 ·
+// inactive: 다른 화면(팝업 창)이 맡음 또는 묶인 창 없음(reason). normal이 아니면 대화 동작을 보내지 않는다.
+export type SurfaceMode = "normal" | "connecting" | "moving" | "inactive";
+export type InactiveReason = "popup_open" | "detached" | "unknown_window" | "other_owner";
+
+// 팝업 창으로 옮기는 화면 상태(lib/uiSurface.ts SurfaceSnapshot과 같은 모양).
+export interface ChatSnapshot {
+  conversationId: string;
+  messages: ChatMessage[];
+  streaming: boolean;
+  statusText: string | null;
+  hopProgress: { used: number; limit: number } | null;
+}
+
 interface ChatState {
+  surfaceMode: SurfaceMode;
+  inactiveReason: InactiveReason | null;
+  setSurfaceMode: (mode: SurfaceMode, reason?: InactiveReason | null) => void;
+  snapshot: () => ChatSnapshot;
+  hydrate: (snap: ChatSnapshot) => void;
+  setChoicePicked: (callId: string, ids: string[]) => void;
   conversationId: string;
   messages: ChatMessage[];
   streaming: boolean;
@@ -129,9 +151,31 @@ function closeStreamingBubbles(msgs: ChatMessage[]): ChatMessage[] {
 }
 
 let msgCounter = 0;
-const mid = () => `m${++msgCounter}`;
+// 문서마다 다른 접두(#349 — 옮겨 받은 메시지의 id와 이 문서가 새로 만드는 id가 겹치지 않게).
+const DOC_PREFIX = crypto.randomUUID().slice(0, 8);
+const mid = () => `m${DOC_PREFIX}-${++msgCounter}`;
 
-export const useChatStore = create<ChatState>((set) => ({
+export const useChatStore = create<ChatState>((set, get) => ({
+  surfaceMode: "normal",
+  inactiveReason: null,
+  setSurfaceMode: (mode, reason = null) => set((s) => ({ ...s, surfaceMode: mode, inactiveReason: mode === "inactive" ? reason : null })),
+  snapshot: () => {
+    const s = get();
+    return { conversationId: s.conversationId, messages: s.messages, streaming: s.streaming, statusText: s.statusText, hopProgress: s.hopProgress };
+  },
+  hydrate: (snap) =>
+    set((s) => ({
+      ...s,
+      conversationId: snap.conversationId,
+      messages: Array.isArray(snap.messages) ? snap.messages : [],
+      streaming: snap.streaming === true,
+      statusText: typeof snap.statusText === "string" ? snap.statusText : null,
+      hopProgress: snap.hopProgress ?? null,
+    })),
+  setChoicePicked: (callId, ids) =>
+    set((s) => ({
+      messages: s.messages.map((m) => (m.type === "tool_pending" && m.callId === callId ? { ...m, choicePicked: ids } : m)),
+    })),
   conversationId: crypto.randomUUID(),
   messages: [],
   streaming: false,

@@ -2,6 +2,7 @@
 // 바꾸고(해시만 바꾸므로 다시 읽히지 않음 — 다른 설정 탭은 건드리지 않음), 없으면 새로 연다. 두 패널·연속 클릭이 겹쳐도 탭이
 // 하나 더 생기지 않게 한 번에 하나씩 처리하고, 방금 만든 탭은 주소가 잡히기 전에도 다시 쓴다.
 import { isSettingsSection, type SettingsSection } from "@/lib/settingsSections";
+import { browserWindowFor } from "./uiWindows";
 
 const PAGE = "src/options/index.html";
 let queue: Promise<unknown> = Promise.resolve();
@@ -11,7 +12,8 @@ let created: number | null = null;
 export function openSettings(section: unknown, windowId: unknown): Promise<void> {
   const sec = isSettingsSection(section) ? section : null;
   const win = typeof windowId === "number" && Number.isInteger(windowId) ? windowId : undefined;
-  const run = queue.then(() => open(sec, win));
+  // 도우미 팝업 창에서 누르면 그 팝업이 묶인 브라우저 창에 연다(#349 — 팝업 창에는 탭을 열 수 없다).
+  const run = queue.then(async () => open(sec, win === undefined ? undefined : await browserWindowFor(win).catch(() => undefined)));
   queue = run.catch(() => {});
   return run;
 }

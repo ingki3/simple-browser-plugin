@@ -1,0 +1,46 @@
+// 이 패널 문서가 어느 화면인지(#349). main.tsx가 렌더 전에 한 번 정한다.
+// - sidepanel: 사이드 패널. selfWindowId는 붙은 브라우저 창.
+// - tab: 일반 탭에 연 패널(하네스·수동). selfWindowId는 그 탭의 창.
+// - popup: 도우미 팝업 창. browserWindowId는 백그라운드가 알려 준 묶인 브라우저 창(없으면 null — 묶인 창이 닫혔거나 등록부에 없음).
+// browserWindowId: 이 화면이 보는 브라우저 창(현재 탭 표시·기억하기·설정 열기·방문 기록 고르기). 판정은 백그라운드가 다시 한다.
+export interface SurfaceInfo {
+  kind: "sidepanel" | "tab" | "popup";
+  selfWindowId: number | null;
+  browserWindowId: number | null;
+}
+
+let info: SurfaceInfo = { kind: "sidepanel", selfWindowId: null, browserWindowId: null };
+
+export function surfaceInfo(): SurfaceInfo {
+  return info;
+}
+
+export async function resolveSurfaceInfo(): Promise<SurfaceInfo> {
+  let win: chrome.windows.Window | null = null;
+  try {
+    win = await chrome.windows.getCurrent();
+  } catch {
+    win = null;
+  }
+  let tab: chrome.tabs.Tab | undefined;
+  try {
+    tab = await chrome.tabs.getCurrent();
+  } catch {
+    tab = undefined;
+  }
+  const selfWindowId = win?.id ?? null;
+  if (win?.type === "popup") {
+    let browserWindowId: number | null = null;
+    try {
+      const res = (await chrome.runtime.sendMessage({ kind: "ui_surface_info" })) as { ok?: boolean; data?: { browserWindowId?: unknown } } | undefined;
+      const b = res?.ok ? res.data?.browserWindowId : null;
+      browserWindowId = typeof b === "number" ? b : null;
+    } catch {
+      browserWindowId = null;
+    }
+    info = { kind: "popup", selfWindowId, browserWindowId };
+  } else {
+    info = { kind: tab ? "tab" : "sidepanel", selfWindowId, browserWindowId: selfWindowId };
+  }
+  return info;
+}

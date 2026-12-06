@@ -10,6 +10,9 @@ import { RememberPageButton } from "./components/RememberPageButton";
 import { CurrentTabContext } from "./state/currentTab";
 import { openSettingsPage } from "./openSettings";
 import type { SettingsSection } from "@/lib/settingsSections";
+import { useChatStore } from "./state/chatStore";
+import { surfaceInfo } from "./surface";
+import { SurfaceNotice } from "./components/SurfaceNotice";
 
 export function App() {
   const [debugOpen, setDebugOpen] = useState(false);
@@ -21,6 +24,10 @@ export function App() {
   const current = useCurrentTab();
   const { tab } = current;
   const { settings, loaded } = useSettings();
+  // 이 화면이 대화를 맡는지(#349). 맡지 않으면 대화 대신 안내를 보인다.
+  const surfaceMode = useChatStore((s) => s.surfaceMode);
+  const inactiveReason = useChatStore((s) => s.inactiveReason);
+  const isPopup = surfaceInfo().kind === "popup";
 
   // 전체 설정은 브라우저 탭의 설정 페이지에서 한다(#127).
   const openSettings = (section?: SettingsSection) => {
@@ -38,6 +45,11 @@ export function App() {
             {loaded && settings.rememberPages && (
               <button className="icon-btn history-pick-btn" onClick={() => setHistoryOpen(true)} title="방문 기록에서 기억할 페이지 찾기">
                 🕘
+              </button>
+            )}
+            {!isPopup && surfaceMode === "normal" && (
+              <button className="icon-btn open-window-btn" onClick={session.moveToPopup} title={KO.openInWindow} aria-label={KO.openInWindow}>
+                ⧉
               </button>
             )}
             <button className="icon-btn" onClick={session.resetConversation} title={KO.newChat}>
@@ -58,7 +70,11 @@ export function App() {
           </div>
         )}
         <main className="app-main">
-          <ChatView session={session} onOpenSettings={() => openSettings("model")} />
+          {surfaceMode === "moving" || surfaceMode === "inactive" ? (
+            <SurfaceNotice mode={surfaceMode} reason={inactiveReason} />
+          ) : (
+            <ChatView session={session} onOpenSettings={() => openSettings("model")} />
+          )}
         </main>
         <DebugDrawer open={debugOpen} onClose={() => setDebugOpen(false)} />
         <HistoryPickSheet open={historyOpen && settings.rememberPages} onClose={() => setHistoryOpen(false)} />

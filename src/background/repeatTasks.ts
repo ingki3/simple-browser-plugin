@@ -806,7 +806,8 @@ async function askModel(ctx: ModelCtx, system: string, user: string, round: Roun
 // 탭을 연 뒤 넘기기 전에 취소·검증 실패·넘기기 실패가 있으면 연 탭을 닫고 되돌린다(#145, lib/repeatContinue.ts).
 export async function continueRepeatTask(
   id: string,
-  opts: { cancelled: () => boolean; handOver: (text: string, tabId: number, site: string) => void },
+  // windowId: 팝업 창에서 누른 이어서 진행(#349) — 작업 탭을 그 팝업이 묶인 브라우저 창에 연다(없으면 지금처럼 마지막 포커스 창).
+  opts: { cancelled: () => boolean; handOver: (text: string, tabId: number, site: string) => void; windowId?: number },
 ): Promise<"started" | "cancelled"> {
   await recovered;
   let error: string | null = null;
@@ -827,7 +828,7 @@ export async function continueRepeatTask(
     cancelled: opts.cancelled,
     // 등록한 주소로 새 탭을 연다(확인용 탭은 확인이 끝날 때 닫았다). 지금 활성 탭으로 대신하지 않는다.
     openTab: async () => {
-      const created = await chrome.tabs.create({ url: claimed.url, active: true });
+      const created = await chrome.tabs.create({ url: claimed.url, active: true, ...(opts.windowId !== undefined ? { windowId: opts.windowId } : {}) });
       if (created.id === undefined) throw new Error("작업 탭을 열지 못했습니다.");
       windowId = created.windowId;
       return created.id;

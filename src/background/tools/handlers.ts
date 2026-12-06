@@ -5,6 +5,7 @@ import { describeNavigationError } from "@/lib/navError";
 import { debugLog, timeSpan } from "../debug";
 import { isBrowserInternalUrl } from "@/lib/siteTrust";
 import { markPathRisk } from "../pathRecipes";
+import { focusedBrowserWindowId } from "../uiWindows";
 
 const DEFAULT_TOOL_TIMEOUT_MS = 30_000;
 const TOOL_TIMEOUT_MS: Partial<Record<ToolName, number>> = {
@@ -45,10 +46,36 @@ export type TurnTab =
 // 따라가는 팝업 창 깊이 한도(팝업이 또 팝업을 여는 경우).
 export const MAX_FOLLOWED_POPUPS = 3;
 
-export async function captureTurnTab(): Promise<TurnTab> {
+export const UI_PAGE_TARGET_ERROR =
+  "지금 탭이 도우미 화면(확장 페이지)이라 작업할 수 없습니다. 작업할 웹 페이지 탭을 앞에 띄운 뒤 다시 요청하세요.";
+export const BOUND_WINDOW_GONE_ERROR = "팝업 창이 묶인 브라우저 창을 찾을 수 없습니다. 팝업 창을 닫고 브라우저 창에서 다시 여세요.";
+
+// 이 확장의 페이지(패널·설정 등)인지. 도우미 화면 자신은 작업 대상이 될 수 없다(#349 — 팝업 창이 웹 페이지로 이동하지 않게).
+function ownExtensionPage(url: string | undefined): boolean {
+  return !!url && url.startsWith(chrome.runtime.getURL(""));
+}
+
+// 턴의 탭. windowId가 있으면(팝업 창의 요청, #349) 팝업이 묶인 브라우저 창의 활성 탭으로 정한다 — 마지막으로 포커스된 창(팝업 자신일
+// 수 있다)을 보지 않는다. 그 창은 일반 창이고 시크릿이 아니어야 하며, 확장 페이지(chrome-extension:)는 대상이 아니다.
+// windowId가 없으면(사이드 패널) 지금처럼 마지막으로 포커스된 창의 활성 탭이고, 이 확장의 페이지만 대상에서 뺀다.
+export async function captureTurnTab(windowId?: number): Promise<TurnTab> {
   try {
-    const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    let tab: chrome.tabs.Tab | undefined;
+    if (windowId !== undefined) {
+      let win: chrome.windows.Window;
+      try {
+        win = await chrome.windows.get(windowId);
+      } catch {
+        return { error: BOUND_WINDOW_GONE_ERROR };
+      }
+      if (win.incognito || win.type !== "normal") return { error: BOUND_WINDOW_GONE_ERROR };
+      [tab] = await chrome.tabs.query({ active: true, windowId });
+    } else {
+      [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    }
     if (!tab?.id) return { error: "활성 탭을 찾을 수 없습니다." };
+    if (ownExtensionPage(tab.url) || (windowId !== undefined && /^chrome-extension:/i.test(tab.url ?? ""))) return { error: UI_PAGE_TARGET_ERROR };
+    if (windowId !== undefined && tab.windowId !== windowId) return { error: BOUND_WINDOW_GONE_ERROR };
     return { tabId: tab.id, internal: isBrowserInternalUrl(tab.url) };
   } catch (err) {
     return { error: err instanceof Error ? err.message : String(err) };
@@ -128,13 +155,9 @@ async function assertTabPopupVisible(top: FollowedPopup, tab: chrome.tabs.Tab): 
   if (win.state === "minimized") throw new Error(TAB_POPUP_HIDDEN_ERROR);
   // 사용자가 다른 Chrome 창으로 옮겼으면 그 창의 탭은 계속 활성이어도 보고 있지 않다. 마지막으로 포커스를 받은 Chrome
   // 창이 이 창이어야 한다(Chrome 밖의 다른 앱으로 잠깐 옮긴 것은 막지 않는다 — 원래 탭 작업과 같게).
-  let lastFocused: chrome.windows.Window | null = null;
-  try {
-    lastFocused = await chrome.windows.getLastFocused();
-  } catch {
-    lastFocused = null;
-  }
-  if (!lastFocused || lastFocused.id !== tab.windowId) throw new Error(TAB_POPUP_HIDDEN_ERROR);
+  // 포커스가 도우미 팝업 창에 있으면(#349 — 팝업에서 승인을 누름) 그 팝업이 묶인 브라우저 창으로 바꿔 본다. 그 밖은 그대로다.
+  const focused = await focusedBrowserWindowId();
+  if (focused === null || focused !== tab.windowId) throw new Error(TAB_POPUP_HIDDEN_ERROR);
   const doc = await topDocumentId(tab.id as number);
   if (!doc) throw new Error(TAB_POPUP_HIDDEN_ERROR);
   if (!top.checked && doc !== top.documentId) {

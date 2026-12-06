@@ -135,6 +135,7 @@ export interface AgentSink {
 // send_to_kakao(#310): 원격 요청이 사용자의 카카오톡으로 글을 내보내지 않게(텔레그램과 같다).
 const REMOTE_BLOCKED_TOOLS: ReadonlySet<ToolName> = new Set<ToolName>(["sign_in", "open_saved_link", "schedule_repeat_task", "remember_page", "send_to_telegram", "send_to_kakao", "read_links_in_tabs"]);
 const MAX_OTHER_TAB_READS_PER_TURN = 2;
+const TAB_LEFT_WINDOW_ERROR = "작업 탭이 팝업 창이 묶인 브라우저 창에 없어 작업하지 않았습니다. 그 창에서 작업할 탭을 앞에 띄운 뒤 다시 요청하세요.";
 
 // 턴 시작 옵션. tabId·site: 반복 작업의 이어서 진행(#138). expect: 페이지 제안 실행(#173) — 확인한 탭·주소·문서.
 export interface TurnExpect {
@@ -143,7 +144,9 @@ export interface TurnExpect {
   documentId: string;
 }
 // approver: 원격 대화의 승인 질문(#185). 요청마다 채널이 넘긴다(재사용하는 대화가 앞 요청의 연결·신호를 붙잡지 않게).
-type TurnOpts = { tabId?: number; site?: string; expect?: TurnExpect; approver?: RemoteApprover };
+// windowId: 팝업 창의 요청(#349) — 그 팝업이 묶인 브라우저 창. 턴의 탭은 이 창에서 정하고(tabId가 있으면 그 탭이 이 창에 있어야 한다),
+// 앞 턴의 따라가기를 이어 받은 뒤에도 원래 탭·탭 팝업이 이 창에 있어야 한다.
+type TurnOpts = { tabId?: number; site?: string; expect?: TurnExpect; approver?: RemoteApprover; windowId?: number };
 // buildUserContent가 제안 턴의 대상이 바뀐 것을 알릴 때.
 const EXPECT_MISMATCH = Symbol("expect_mismatch");
 
@@ -330,6 +333,39 @@ export class ChatAgent {
     this.withdrawTask();
     this.pendingTaskCall = null;
     this.clearRebases();
+  }
+
+  // 턴 탭과 탭으로 따라가는 팝업이 모두 그 브라우저 창에 있는지(#349). 팝업 창(창 종류 popup)으로 따라가는 것은 따로 뜬 창이라 보지 않는다.
+  private async tabsInWindow(turnTab: TurnTab, windowId: number): Promise<boolean> {
+    if (!("tabId" in turnTab)) return true;
+    const ids = [turnTab.tabId, ...(turnTab.popups ?? []).filter((p) => p.kind === "tab").map((p) => p.tabId)];
+    for (const id of ids) {
+      const tab = await chrome.tabs.get(id).catch(() => null);
+      if (!tab || tab.windowId !== windowId) return false;
+    }
+    return true;
+  }
+
+  // 지금 턴 탭(또는 따라가는 팝업)이 그 탭인지(#349 — 탭이 다른 창으로 옮겨졌을 때 이 대화가 쓰던 탭인지).
+  involvesTab(tabId: number): boolean {
+    const t = this.turnTab;
+    return "tabId" in t && (t.tabId === tabId || !!t.popups?.some((p) => p.tabId === tabId));
+  }
+
+  // 옮겨 받을 때(#349): 진행 중인 턴의 탭이 새 화면이 묶인 브라우저 창에 있는지. 쉬는 중이면 true.
+  async turnInWindow(windowId: number): Promise<boolean> {
+    if (this.idle()) return true;
+    return this.tabsInWindow(this.turnTab, windowId);
+  }
+
+  // 묶음이 깨짐(#349 — 묶인 창 닫힘·작업 탭이 다른 창으로 옮겨짐·옮기다 넘침): 진행 중인 것을 멈추고 턴 탭·따라가기 상태를 버린다
+  // (다음 턴이 깨진 따라가기를 이어 받지 않게). 진행 중이었으면 화면에 turn_stopped(응답 중 표시·미결 카드 정리 + 안내)를 보낸다.
+  breakBinding(title: string, message: string): boolean {
+    const busy = !this.idle();
+    this.abort();
+    this.turnTab = { error: TAB_LEFT_WINDOW_ERROR };
+    if (busy) this.send({ kind: "turn_stopped", title, message });
+    return busy;
   }
 
   // 보관했던 대화를 새 패널 연결에 붙인다(#243). 패널 표시(허락·맡긴 작업)를 지운 상태와 맞춘다.
@@ -802,7 +838,7 @@ export class ChatAgent {
     };
     const prevTurnTab = this.turnTab;
     // 이 턴의 탭은 기다리기 전에 지역 값으로 고정한다(다음 턴이 this.turnTab을 바꿔도 이 턴의 읽기 관찰을 정리할 수 있게).
-    const turnTab = opts.tabId !== undefined ? await turnTabOf(opts.tabId) : await captureTurnTab();
+    const turnTab = opts.tabId !== undefined ? await turnTabOf(opts.tabId) : await captureTurnTab(opts.windowId);
     if (quietStale()) return;
     this.turnTab = turnTab;
     clearOfferedHints(turnTab);
@@ -821,6 +857,19 @@ export class ChatAgent {
     if (quietStale()) return;
     // 앞 턴에서 우리 클릭으로 열려 따라가던 팝업 창이 아직 열려 있으면 같은 탭에서 시작한 이번 턴도 그 창에서 이어 간다.
     if (!this.remote && !opts.expect && (await inheritPopups(prevTurnTab, turnTab))) debugLog("turn:popup", "앞 턴의 팝업 창을 이어 따라감");
+    // 팝업 창의 요청(#349): 원래 탭과 탭으로 따라가는 팝업이 묶인 창에 있어야 한다(반복·제안의 탭, 이어 받은 따라가기 포함).
+    // 아니면 묶음이 깨진 것으로 보고 따라가기 상태를 버린 뒤 모델 요청 없이 끝낸다.
+    if (opts.windowId !== undefined && "tabId" in turnTab && !(await this.tabsInWindow(turnTab, opts.windowId))) {
+      if (quietStale()) return;
+      this.turnTab = { error: TAB_LEFT_WINDOW_ERROR };
+      debugLog("turn:tab", "fail · 작업 탭이 팝업 창이 묶인 브라우저 창에 없음", "warn");
+      this.send({ kind: "error", message: TAB_LEFT_WINDOW_ERROR });
+      this.send({ kind: "assistant_done" });
+      endTurn("fail");
+      endKeepalive();
+      return;
+    }
+    if (quietStale()) return;
     if ("tabId" in turnTab) {
       debugLog("turn:tab", `tab ${turnTab.tabId}${turnTab.internal ? " (내부 페이지)" : ""}`);
     } else {

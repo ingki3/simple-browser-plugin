@@ -32,6 +32,8 @@ export async function loadedPage(tabId: number): Promise<{ documentId: string | 
 export async function turnTabOf(tabId: number): Promise<TurnTab> {
   try {
     const tab = await chrome.tabs.get(tabId);
+    // 이 확장의 페이지(도우미 화면·설정)는 작업 대상이 아니다(#349).
+    if (tab.url?.startsWith(chrome.runtime.getURL(""))) return { error: "작업 탭이 도우미 화면(확장 페이지)이라 작업할 수 없습니다." };
     return { tabId, internal: isBrowserInternalUrl(tab.url) };
   } catch {
     return { error: "작업 탭을 찾을 수 없습니다." };

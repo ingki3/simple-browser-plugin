@@ -5,6 +5,18 @@ export const KO = {
   abort: "중단",
   settings: "설정",
   newChat: "새 대화",
+  // 팝업 창(#349).
+  openInWindow: "창으로 열기 — 지금 대화를 팝업 창으로 옮깁니다",
+  movingTitle: "팝업 창으로 옮기는 중…",
+  movingBody: "대화를 팝업 창으로 옮기고 있습니다. 잠시만 기다려 주세요.",
+  inUsePopupTitle: "팝업 창에서 사용 중",
+  inUsePopupBody: "이 브라우저 창의 대화는 팝업 창에서 하고 있습니다. 팝업 창을 닫으면 여기서 다시 쓸 수 있습니다.",
+  inUseOtherTitle: "다른 화면에서 사용 중",
+  inUseOtherBody: "이 브라우저 창의 대화는 다른 도우미 화면에서 하고 있습니다.",
+  detachedTitle: "연결된 브라우저 창이 닫혔습니다",
+  detachedBody: "이 팝업 창이 묶인 브라우저 창이 없습니다. 이 창을 닫고 브라우저 창에서 다시 여세요.",
+  unknownWindowTitle: "창을 확인하지 못했습니다",
+  unknownWindowBody: "이 화면이 어느 브라우저 창에 붙어 있는지 알 수 없어 요청을 받지 않습니다. 패널을 닫았다가 다시 열어 주세요.",
   // 빈 대화 화면(#129).
   welcomeKeyTitle: "시작하려면 AI 서비스의 API 키가 필요합니다",
   welcomeKeyBody: "API 키는 AI 서비스를 쓰기 위한 개인 인증키입니다. 아래 서비스 중 하나에서 키를 받아 설정에 넣으세요.",
