@@ -81,6 +81,8 @@ export function PageOfferCard({ id, offer, startOpen, autoDraft = true, initialD
     // 결제·개인정보 단서가 보이는 주소는 초안을 묻지 않는다(경로·제목·본문으로도 값이 샐 수 있어 사용자가 직접 정한다).
     // 페이지 기억하기가 꺼져 있으면 묻지 않는다(백그라운드도 다시 확인한다).
     if (offer.warning || !enabled) return;
+    // 대화를 맡지 않는 화면(#349 — 옮기는 중·옮긴 뒤)에서는 초안을 묻지 않는다(페이지 글자를 모델에 보내지 않게).
+    if (useChatStore.getState().surfaceMode !== "normal") return;
     const seq = ++draftSeq.current;
     setDrafting(true);
     setDraftFailed(false);
@@ -131,6 +133,7 @@ export function PageOfferCard({ id, offer, startOpen, autoDraft = true, initialD
   useEffect(() => {
     // autoDraft가 false면(외부 본문 보호 중 remember_page) 자동으로 묻지 않는다 — "다시 채우기"를 누를 때만.
     if (!open || !autoDraft || initialDraft || autoTried.current || offer.warning || !loaded || !settings.rememberPages) return;
+    if (useChatStore.getState().surfaceMode !== "normal") return;
     autoTried.current = true;
     void requestDraft();
   }, [open, loaded, settings.rememberPages]);

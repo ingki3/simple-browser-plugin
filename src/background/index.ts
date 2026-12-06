@@ -188,13 +188,13 @@ function handoffSink(h: Handoff): { postMessage: (m: BgToPanel) => void } {
 
 // 인계를 끝내지 못함. 팝업을 아직 만들지 않았고 넘치지 않았고 옛 연결이 살아 있으면 되돌린다. 아니면 작업을 멈추고(만든 팝업은 닫는다 —
 // 그러면 옛 패널이 다시 대화를 맡는다) 옛 패널에 알린다.
-function failHandoff(h: Handoff, message: string): void {
+function failHandoff(h: Handoff, message: string, opts: { noRestore?: boolean } = {}): void {
   if (!handoffs.has(h.id)) return;
   handoffs.delete(h.id);
   if (h.timer !== null) clearTimeout(h.timer);
   debugLog("ui:move_failed", message, "warn");
   const from = h.from;
-  if (h.popupWindowId === null && from && !h.buffer.overflow && !h.stopped && panelLinks.has(from)) {
+  if (!opts.noRestore && h.popupWindowId === null && from && !h.buffer.overflow && !h.stopped && panelLinks.has(from)) {
     from.restore(h, message);
     return;
   }
@@ -292,7 +292,17 @@ onBindingChange((change) => {
     }
     tryClaim(b.popupWindowId);
   } else if (change.kind === "popup_closed") {
+    // 팝업 창이 없어졌다(닫힘·"탭으로 표시"로 일반 창에 옮겨짐). 그 문서의 연결이 살아 있어도 끊어 작업을 멈춘다(다시 연결하면 화면을 새로 정한다).
+    const owner = popupOwners.get(b.popupWindowId);
     popupOwners.delete(b.popupWindowId);
+    if (owner) {
+      owner.close();
+      try {
+        owner.port.disconnect();
+      } catch {
+        /* already closed */
+      }
+    }
     for (const h of [...handoffs.values()]) if (h.popupWindowId === b.popupWindowId) failHandoff(h, "팝업 창이 닫혔습니다.");
   } else {
     popupOwners.get(b.popupWindowId)?.breakBinding(BROWSER_CLOSED.title, BROWSER_CLOSED.message);
@@ -303,6 +313,15 @@ onBindingChange((change) => {
     }
   }
   for (const l of panelLinks) l.notifySurface();
+});
+
+// 옮기는 중에 묶을 브라우저 창이 닫힘(#349 — 팝업을 아직 등록하기 전이면 등록부 알림이 오지 않는다): 그 옮기기를 바로 멈춘다(되돌리지 않음).
+chrome.windows.onRemoved.addListener((windowId) => {
+  for (const h of [...handoffs.values()]) {
+    if (h.browserWindowId !== windowId) continue;
+    h.agent?.breakBinding(BROWSER_CLOSED.title, BROWSER_CLOSED.message);
+    failHandoff(h, "브라우저 창이 닫혔습니다.", { noRestore: true });
+  }
 });
 
 // 작업 탭이 다른 창으로 옮겨짐(#349): 팝업 창의 대화(옮기는 중 포함)가 묶인 창에서 그 탭을 쓰던 중이면 멈춘다.

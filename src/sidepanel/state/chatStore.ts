@@ -322,9 +322,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
       return { ...s, messages: msgs, streaming: false, statusText: null };
     }),
 
-  // 대화를 맡지 않는 화면(#349 — 옮기는 중·옮긴 뒤)에는 저장 카드를 더하지 않는다(늦게 온 응답이 숨은 화면에서 초안을 묻지 않게).
+  // 옮긴 뒤의 화면(#349, inactive)에는 저장 카드를 더하지 않는다. 옮기는 중에 온 카드는 화면 상태에 들어가 함께 옮겨 간다
+  // (옮기는 중에는 카드가 초안을 묻지 않는다 — PageOfferCard).
   addPageOffer: (offer, opts) =>
-    set((s) => (s.surfaceMode === "moving" || s.surfaceMode === "inactive" ? s : {
+    set((s) => (s.surfaceMode === "inactive" ? s : {
       messages: beforeStreaming(s.messages, {
         id: mid(),
         type: "page_offer",
@@ -377,7 +378,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
     })),
 
   reset: () =>
-    set((s) => ({
+    set((s) => {
+      offerCarry.clear();
+      return {
       conversationId: crypto.randomUUID(),
       messages: [],
       streaming: false,
@@ -386,7 +389,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
       chatGrants: [],
       taskActive: false,
       debugEvents: s.debugEvents,
-    })),
+    };
+    }),
 
   pushDebugEvent: (ev) =>
     set((s) => {
