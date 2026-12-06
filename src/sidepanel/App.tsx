@@ -41,8 +41,9 @@ export function App() {
         <header className="app-header">
           <h1 className="app-title">{KO.appTitle}</h1>
           <div className="app-actions">
-            <RememberPageButton tab={tab} />
-            {loaded && settings.rememberPages && (
+            {/* 대화를 맡지 않는 화면(#349)에서는 대화에 카드를 더하는 버튼을 숨긴다(보이지 않는 대화에 쌓이지 않게). */}
+            {surfaceMode === "normal" && <RememberPageButton tab={tab} />}
+            {surfaceMode === "normal" && loaded && settings.rememberPages && (
               <button className="icon-btn history-pick-btn" onClick={() => setHistoryOpen(true)} title="방문 기록에서 기억할 페이지 찾기">
                 🕘
               </button>
@@ -52,9 +53,11 @@ export function App() {
                 ⧉
               </button>
             )}
-            <button className="icon-btn" onClick={session.resetConversation} title={KO.newChat}>
-              ＋
-            </button>
+            {surfaceMode === "normal" && (
+              <button className="icon-btn" onClick={session.resetConversation} title={KO.newChat}>
+                ＋
+              </button>
+            )}
             {/* 문제 신고용 진단(#130). 개수 배지는 알림처럼 보여 뺐다. */}
             <button className="icon-btn debug-btn" onClick={() => setDebugOpen(true)} title="문제 신고용 진단">
               🐞
@@ -77,7 +80,7 @@ export function App() {
           )}
         </main>
         <DebugDrawer open={debugOpen} onClose={() => setDebugOpen(false)} />
-        <HistoryPickSheet open={historyOpen && settings.rememberPages} onClose={() => setHistoryOpen(false)} />
+        <HistoryPickSheet open={historyOpen && settings.rememberPages && surfaceMode === "normal"} onClose={() => setHistoryOpen(false)} />
       </div>
     </CurrentTabContext.Provider>
   );

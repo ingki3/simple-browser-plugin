@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { makeTemplate, MAX_PURPOSE, MAX_SLOT_KEY, normalizeSlotKey, templateText, type ParamChoice } from "@/lib/savedPages";
-import type { ChatMessage } from "../state/chatStore";
+import { useChatStore, type ChatMessage } from "../state/chatStore";
 import { useSettings } from "../hooks/useSettings";
 
 type Props = Extract<ChatMessage, { type: "page_offer" }>;
@@ -20,7 +20,7 @@ type Mode = ParamChoice["mode"];
 // 카드를 열면 모델에 초안(이름·용도·값마다 고정·자리·빼기·비워도 되는 자리)을 한 번 자동으로 묻고(이 턴의 요청·답·페이지
 // 글자를 함께 보낸다 — 사용자 결정으로 #129의 "누를 때만"을 바꿈), 사용자가 고쳐 저장한다. 주소에 결제·개인정보 단서가 보이면
 // 초안을 묻지 않고, 저장할 때 한 번 더 확인한다. 페이지 기억하기가 꺼져 있으면 묻지도 저장하지도 않는다.
-export function PageOfferCard({ offer, startOpen, autoDraft = true, initialDraft }: Props) {
+export function PageOfferCard({ id, offer, startOpen, autoDraft = true, initialDraft, initialSaved }: Props) {
   const [open, setOpen] = useState(!!startOpen);
   // 방문 기록 추천(#175) 카드는 추천을 초기값으로 쓰고 초안을 묻지 않는다.
   const init = initialDraft && initialDraft.choices.length === offer.params.length ? initialDraft : null;
@@ -37,7 +37,7 @@ export function PageOfferCard({ offer, startOpen, autoDraft = true, initialDraft
   const { settings, loaded } = useSettings();
   const enabled = !loaded || settings.rememberPages;
   const [confirmed, setConfirmed] = useState(false);
-  const [state, setState] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [state, setState] = useState<"idle" | "saving" | "saved" | "error">(initialSaved ? "saved" : "idle");
   const [error, setError] = useState("");
   const [evicted, setEvicted] = useState<string | null>(null);
   // 저장할 때 지워질 링크가 카드를 띄울 때와 달라졌으면 백그라운드가 알려 준 새 예고. 그때의 템플릿(preview)에만 쓰고,
@@ -112,6 +112,15 @@ export function PageOfferCard({ offer, startOpen, autoDraft = true, initialDraft
       if (seq === draftSeq.current) setDrafting(false);
     }
   };
+  // 카드의 지금 상태를 대화 상태에 적어 둔다(#349 — 팝업 창으로 옮기면 같은 상태로 다시 보인다).
+  useEffect(() => {
+    useChatStore.getState().setOfferCarry(id, {
+      open,
+      draft: { name, purpose, choices, hints, optional: [...optional], overflow },
+      saved: state === "saved",
+    });
+    // choices는 modes·slots에서 만든다.
+  }, [id, open, name, purpose, modes, slots, hints, optional, overflow, state]);
   // 닫아도 진행 중인 초안은 버리지 않는다(다시 열면 반영돼 있다).
   const close = () => setOpen(false);
   useEffect(() => {

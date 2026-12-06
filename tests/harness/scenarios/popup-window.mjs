@@ -316,6 +316,58 @@ export default [
       }
     },
   },
+  {
+    name: "승인을 기다리는 사이 작업 탭이 도우미의 확장 페이지로 바뀌면 승인해도 그 탭을 건드리지 않는다",
+    pages: { "/w1": W1_PAGE },
+    pages2: { "/w2": W2_PAGE },
+    async run(h) {
+      await setup(h);
+      try {
+        await h.tab.goto(`${h.base}/w1`);
+        await h.tab.bringToFront();
+        const { popup } = await moveToPopup(h);
+        const r = await h.turn([{ tool: "navigate_to_url", args: { url: `${h.base2}/w2` } }, { text: "끝" }], { panel: popup, noReload: true, keepRunning: true });
+        expect(r.stoppedAtCard, "이동 카드에서 기다림");
+        await h.tab.goto(h.optionsUrl);
+        await popup.locator(".tool-pending:not(.resolved) .btn-approve").click();
+        await waitUntil(async () => !(await popup.locator("button.composer-btn.danger").count()), { timeoutMs: 10_000, label: "턴 끝" });
+        const nav = (await h.sw.evaluate(() => globalThis.__toolLog)).find((t) => t.name === "navigate_to_url");
+        expect(nav && String(nav.error ?? "").includes("도우미 화면"), `확장 페이지는 대상이 아님(${String(nav?.error ?? "ok").slice(0, 60)})`);
+        expect(h.tab.url().startsWith(h.optionsUrl), `탭은 그대로(${h.tab.url()})`);
+      } finally {
+        await h.tab.goto(`${h.base}/w1`).catch(() => {});
+        await cleanup(h);
+      }
+    },
+  },
+  {
+    name: "펼쳐 고친 저장 카드는 옮겨도 고친 그대로 보이고, 초안을 다시 묻지 않는다",
+    pages: { "/s": `<title>가격 검색</title><main><h1>검색 결과</h1><p id=out></p></main>` },
+    async run(h) {
+      await setup(h, "auto");
+      try {
+        await h.sw.evaluate(() => {
+          globalThis.__draftDelayMs = 0;
+          globalThis.__draftReqs = [];
+          globalThis.__draft = { name: "가격 검색", purpose: "상품 검색", params: [{ index: 0, mode: "slot", slot: "상품명", optional: false }] };
+        });
+        await h.turn([{ tool: "navigate_to_url", args: { url: `${h.base}/s?q=a` } }, { text: "끝" }], { path: "/s" });
+        await h.panel.getByText("이 페이지 기억하기").click({ timeout: 5000 });
+        const card = h.panel.locator(".page-offer.open");
+        await waitUntil(async () => (await card.count()) === 1 && (await card.locator("input").first().inputValue()) === "가격 검색", { label: "초안 반영" });
+        await card.locator("input").first().fill("내가 고친 이름");
+        const reqs = await h.sw.evaluate(() => globalThis.__draftReqs.length);
+        const { popup } = await moveToPopup(h);
+        const moved = popup.locator(".page-offer.open");
+        await moved.waitFor({ timeout: 5000 });
+        expect((await moved.locator("input").first().inputValue()) === "내가 고친 이름", "고친 이름 그대로");
+        await sleep(1000);
+        expect((await h.sw.evaluate(() => globalThis.__draftReqs.length)) === reqs, "초안을 다시 묻지 않음");
+      } finally {
+        await cleanup(h);
+      }
+    },
+  },
 ];
 
 void Fail;

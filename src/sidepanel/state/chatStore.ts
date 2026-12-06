@@ -73,6 +73,9 @@ export type ChatMessage =
       autoDraft?: boolean;
       // 방문 기록 추천(#175)으로 만든 카드: 추천이 초안이라 이 값으로 채우고 초안을 다시 묻지 않는다.
       initialDraft?: LinkDraft;
+      // 카드의 지금 상태(#349 — 팝업 창으로 옮길 때 함께 가서 같은 상태로 다시 보인다. 옮겨 받은 카드는 초안을 자동으로 다시 묻지 않는다).
+      carry?: { open: boolean; draft: LinkDraft; saved: boolean };
+      initialSaved?: boolean;
     }
   // detail: 원래 오류 문구(자세히), action: 다음 행동 버튼(#130).
   | { id: string; type: "error"; message: string; detail?: string; action?: "settings" | "usage"; usageUrl?: string }
@@ -99,6 +102,7 @@ interface ChatState {
   snapshot: () => ChatSnapshot;
   hydrate: (snap: ChatSnapshot) => void;
   setChoicePicked: (callId: string, ids: string[]) => void;
+  setOfferCarry: (id: string, carry: { open: boolean; draft: LinkDraft; saved: boolean }) => void;
   conversationId: string;
   messages: ChatMessage[];
   streaming: boolean;
@@ -154,6 +158,8 @@ let msgCounter = 0;
 // 문서마다 다른 접두(#349 — 옮겨 받은 메시지의 id와 이 문서가 새로 만드는 id가 겹치지 않게).
 const DOC_PREFIX = crypto.randomUUID().slice(0, 8);
 const mid = () => `m${DOC_PREFIX}-${++msgCounter}`;
+// 저장 카드의 지금 상태(#349, 메시지 id → 펼침·고친 초안·저장함). 옮길 때만 읽는다.
+const offerCarry = new Map<string, { open: boolean; draft: LinkDraft; saved: boolean }>();
 
 export const useChatStore = create<ChatState>((set, get) => ({
   surfaceMode: "normal",
@@ -161,17 +167,35 @@ export const useChatStore = create<ChatState>((set, get) => ({
   setSurfaceMode: (mode, reason = null) => set((s) => ({ ...s, surfaceMode: mode, inactiveReason: mode === "inactive" ? reason : null })),
   snapshot: () => {
     const s = get();
-    return { conversationId: s.conversationId, messages: s.messages, streaming: s.streaming, statusText: s.statusText, hopProgress: s.hopProgress };
+    const messages = s.messages.map((m) => {
+      const carry = m.type === "page_offer" ? offerCarry.get(m.id) : undefined;
+      return carry && m.type === "page_offer" ? { ...m, carry } : m;
+    });
+    return { conversationId: s.conversationId, messages, streaming: s.streaming, statusText: s.statusText, hopProgress: s.hopProgress };
   },
   hydrate: (snap) =>
     set((s) => ({
       ...s,
       conversationId: snap.conversationId,
-      messages: Array.isArray(snap.messages) ? snap.messages : [],
+      // 저장 카드는 앞 화면의 상태(펼침·고친 초안·저장함)로 다시 보이고, 초안을 자동으로 다시 묻지 않는다(다른 제공자로 다시 보내지 않게).
+      messages: (Array.isArray(snap.messages) ? snap.messages : []).map((m) =>
+        m.type === "page_offer"
+          ? {
+              ...m,
+              autoDraft: false,
+              startOpen: m.carry ? m.carry.open : m.startOpen,
+              ...(m.carry ? { initialDraft: m.carry.draft, initialSaved: m.carry.saved } : {}),
+            }
+          : m,
+      ),
       streaming: snap.streaming === true,
       statusText: typeof snap.statusText === "string" ? snap.statusText : null,
       hopProgress: snap.hopProgress ?? null,
     })),
+  // 화면 상태(메시지)에 넣지 않고 따로 둔다 — 카드가 다시 그려지며 또 적는 되먹임을 막는다(옮길 때 snapshot이 합친다).
+  setOfferCarry: (id, carry) => {
+    offerCarry.set(id, carry);
+  },
   setChoicePicked: (callId, ids) =>
     set((s) => ({
       messages: s.messages.map((m) => (m.type === "tool_pending" && m.callId === callId ? { ...m, choicePicked: ids } : m)),

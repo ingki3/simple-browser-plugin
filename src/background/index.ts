@@ -156,6 +156,8 @@ interface Handoff {
   snapshot: SurfaceSnapshot | null;
   popupWindowId: number | null;
   state: "await_snapshot" | "opening" | "await_claim";
+  // 새 팝업의 연결이 받아 갔다(창 생성 응답보다 먼저 받을 수 있다 — 그때 생성 응답이 실패로 보지 않게).
+  claimed: boolean;
   // 인계 중에 작업을 멈춘 이유(넘침 등 — 쌓을 수 없어 받을 때 따로 보낸다).
   stopped: { title: string; message: string } | null;
   timer: ReturnType<typeof setTimeout> | null;
@@ -221,6 +223,7 @@ function tryClaim(popupWindowId: number): void {
   const h = handoffForPopup(popupWindowId);
   if (!owner || !h || owner.agent()) return;
   handoffs.delete(h.id);
+  h.claimed = true;
   if (h.timer !== null) clearTimeout(h.timer);
   owner.claim(h);
 }
@@ -229,6 +232,8 @@ function tryClaim(popupWindowId: number): void {
 // (같은 옮기기 절차 — 대화를 잃지 않게). 없으면 빈 팝업을 연다.
 async function openPopupFromAction(windowId: number): Promise<void> {
   await uiWindowsReady;
+  // 이 창의 대화를 옮기는 중이면 그 옮기기가 팝업을 연다(따로 빈 팝업을 열면 옮기기가 실패하고 승인할 화면이 사라진다).
+  if ([...handoffs.values()].some((h) => h.browserWindowId === windowId)) return;
   if (popupOfBrowser(windowId)) {
     await openPopupWindow(windowId);
     return;
@@ -273,13 +278,13 @@ onBindingChange((change) => {
 });
 
 // 작업 탭이 다른 창으로 옮겨짐(#349): 팝업 창의 대화(옮기는 중 포함)가 묶인 창에서 그 탭을 쓰던 중이면 멈춘다.
-chrome.tabs.onDetached.addListener((tabId, info) => {
+// 묶인 창의 탭뿐 아니라 따라가던 팝업 창(별도 창)의 탭·번역 중인 탭이 옮겨져도 멈춘다 — 이 대화가 쓰는 탭이 창을 떠난 것이다.
+chrome.tabs.onDetached.addListener((tabId) => {
   for (const l of panelLinks) {
-    const s = l.surface();
-    if (s?.kind === "popup" && s.browserWindowId === info.oldWindowId && l.agent()?.involvesTab(tabId)) l.breakBinding(TAB_MOVED.title, TAB_MOVED.message);
+    if (l.surface()?.kind === "popup" && l.agent()?.involvesTab(tabId)) l.breakBinding(TAB_MOVED.title, TAB_MOVED.message);
   }
   for (const h of handoffs.values()) {
-    if (h.browserWindowId === info.oldWindowId && h.agent?.involvesTab(tabId)) h.agent.breakBinding(TAB_MOVED.title, TAB_MOVED.message);
+    if (h.agent?.involvesTab(tabId)) h.agent.breakBinding(TAB_MOVED.title, TAB_MOVED.message);
   }
 });
 
@@ -622,6 +627,7 @@ chrome.runtime.onConnect.addListener((port) => {
           state: "await_snapshot",
           stopped: null,
           timer: null,
+          claimed: false,
         };
         h.timer = setTimeout(() => failHandoff(h, "팝업 창이 제때 열리지 않았습니다."), HANDOFF_TTL_MS);
         handoffs.set(h.id, h);
@@ -655,6 +661,20 @@ chrome.runtime.onConnect.addListener((port) => {
     };
     openPopupWindow(h.browserWindowId, onCreated)
       .then(({ popupWindowId, created }) => {
+        if (h.claimed) {
+          // 창 생성 응답보다 새 팝업의 연결이 먼저 받아 갔다 — 옛 패널에만 알린다.
+          const from = h.from;
+          if (from && panelLinks.has(from)) {
+            from.moving = null;
+            try {
+              from.port.postMessage({ kind: "move_done", conversationId: h.conversationId } satisfies BgToPanel);
+            } catch {
+              /* port closed */
+            }
+            from.notifySurface();
+          }
+          return;
+        }
         if (!handoffs.has(h.id)) {
           // 그 사이 끝남(기한·실패) — 만든 창은 닫는다.
           if (created) chrome.windows.remove(popupWindowId).catch(() => {});

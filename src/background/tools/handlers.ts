@@ -310,6 +310,8 @@ export async function resolveTurnTab(
     if (isPopup) await pruneClosedPopups(turnTab);
     throw new Error(closedMsg);
   }
+  // 승인을 기다리는 사이 그 탭이 이 확장의 페이지(도우미 화면·설정)로 바뀌었으면 건드리지 않는다(#349 — 실행할 때 다시 본다).
+  if (ownExtensionPage(tab.url) || ownExtensionPage(tab.pendingUrl)) throw new Error(UI_PAGE_TARGET_ERROR);
   if (!opts.allowInternal && isBrowserInternalUrl(tab.url)) {
     // 방금 내부 페이지에서 웹 주소로 이동을 시작했으면 탭 주소는 이동이 확정될 때까지 내부 페이지로 남는다.
     // 진행 중인 이동을 기다린 뒤 다시 본다. 막 열린 팝업 창(about:blank에서 시작)도 같다.
@@ -320,6 +322,7 @@ export async function resolveTurnTab(
       if (isPopup) await pruneClosedPopups(turnTab);
       throw new Error(closedMsg);
     }
+    if (ownExtensionPage(tab.url) || ownExtensionPage(tab.pendingUrl)) throw new Error(UI_PAGE_TARGET_ERROR);
     if (isBrowserInternalUrl(tab.url)) throw new Error(isPopup ? POPUP_BLANK_ERROR : INTERNAL_PAGE_ERROR);
   }
   if (isPopup) {

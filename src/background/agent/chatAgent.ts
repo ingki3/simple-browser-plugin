@@ -335,13 +335,14 @@ export class ChatAgent {
     this.clearRebases();
   }
 
-  // 턴 탭과 탭으로 따라가는 팝업이 모두 그 브라우저 창에 있는지(#349). 팝업 창(창 종류 popup)으로 따라가는 것은 따로 뜬 창이라 보지 않는다.
+  // 턴 탭과 탭으로 따라가는 팝업이 그 브라우저 창에 있는지, 팝업 창(창 종류 popup)으로 따라가는 것은 따라가기 시작한 그 창에
+  // 그대로 있는지(#349 — 다른 창으로 옮겨졌으면 묶음이 깨짐).
   private async tabsInWindow(turnTab: TurnTab, windowId: number): Promise<boolean> {
     if (!("tabId" in turnTab)) return true;
-    const ids = [turnTab.tabId, ...(turnTab.popups ?? []).filter((p) => p.kind === "tab").map((p) => p.tabId)];
-    for (const id of ids) {
+    const want: Array<[number, number]> = [[turnTab.tabId, windowId], ...(turnTab.popups ?? []).map((p): [number, number] => [p.tabId, p.kind === "tab" ? windowId : p.windowId])];
+    for (const [id, win] of want) {
       const tab = await chrome.tabs.get(id).catch(() => null);
-      if (!tab || tab.windowId !== windowId) return false;
+      if (!tab || tab.windowId !== win) return false;
     }
     return true;
   }
@@ -349,6 +350,8 @@ export class ChatAgent {
   // 지금 턴 탭(또는 따라가는 팝업)이 그 탭인지(#349 — 탭이 다른 창으로 옮겨졌을 때 이 대화가 쓰던 탭인지).
   involvesTab(tabId: number): boolean {
     const t = this.turnTab;
+    // 앞 턴에서 시작해 아직 도는 번역의 탭도 이 대화가 쓰는 탭이다(옮겨지면 멈춘다).
+    if (this.translatedTabs.has(tabId)) return true;
     return "tabId" in t && (t.tabId === tabId || !!t.popups?.some((p) => p.tabId === tabId));
   }
 
@@ -859,6 +862,16 @@ export class ChatAgent {
     if (!this.remote && !opts.expect && (await inheritPopups(prevTurnTab, turnTab))) debugLog("turn:popup", "앞 턴의 팝업 창을 이어 따라감");
     // 팝업 창의 요청(#349): 원래 탭과 탭으로 따라가는 팝업이 묶인 창에 있어야 한다(반복·제안의 탭, 이어 받은 따라가기 포함).
     // 아니면 묶음이 깨진 것으로 보고 따라가기 상태를 버린 뒤 모델 요청 없이 끝낸다.
+    // 탭을 정하지 못했으면(묶인 창이 닫힘 등) 모델 요청 없이 끝낸다.
+    if (opts.windowId !== undefined && "error" in turnTab) {
+      if (quietStale()) return;
+      debugLog("turn:tab", `fail · ${turnTab.error}`, "warn");
+      this.send({ kind: "error", message: turnTab.error });
+      this.send({ kind: "assistant_done" });
+      endTurn("fail");
+      endKeepalive();
+      return;
+    }
     if (opts.windowId !== undefined && "tabId" in turnTab && !(await this.tabsInWindow(turnTab, opts.windowId))) {
       if (quietStale()) return;
       this.turnTab = { error: TAB_LEFT_WINDOW_ERROR };

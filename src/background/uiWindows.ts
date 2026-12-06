@@ -14,6 +14,8 @@ export function panelUrl(): string {
 }
 
 let bindings: PopupBinding[] = [];
+// 이 워커가 본 닫힌 창 id(#349 — 팝업을 만드는 사이 묶을 창이 닫히면 등록하지 않는다. 창 id는 다시 쓰이지 않는다).
+const closedWindows = new Set<number>();
 const listeners = new Set<(change: BindingChange) => void>();
 
 // 등록부가 바뀐 이유(연결 쪽이 화면 상태를 다시 알리고, 묶인 창이 닫혔으면 작업을 멈춘다).
@@ -143,6 +145,12 @@ export function openPopupWindow(browserWindowId: number, onCreated?: (popupWindo
     const bounds = placePopup(saved, await workAreas(), windowRect(win));
     const created = await chrome.windows.create({ type: "popup", url: panelUrl(), focused: true, ...bounds });
     if (created?.id === undefined) throw new Error("팝업 창을 만들지 못했습니다.");
+    // 만드는 사이 묶을 창이 닫혔으면 등록하지 않고 만든 창을 닫는다.
+    const stillThere = !closedWindows.has(browserWindowId) && (await chrome.windows.get(browserWindowId).then(() => true, () => false));
+    if (!stillThere || closedWindows.has(browserWindowId)) {
+      await chrome.windows.remove(created.id).catch(() => {});
+      throw new Error("브라우저 창이 닫혔습니다.");
+    }
     try {
       onCreated?.(created.id);
     } catch (err) {
@@ -190,6 +198,7 @@ chrome.windows.onBoundsChanged?.addListener((w) => {
 });
 
 chrome.windows.onRemoved.addListener((windowId) => {
+  closedWindows.add(windowId);
   void (async () => {
     await uiWindowsReady;
     const popup = bindingOfPopup(windowId);
