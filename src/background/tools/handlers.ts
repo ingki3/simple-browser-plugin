@@ -186,7 +186,10 @@ export async function recheckTabPopup(turnTab: TurnTab, tabId: number): Promise<
     await pruneClosedPopups(turnTab);
     throw new Error("따라가던 팝업 창이 방금 닫혔습니다. 다시 관측하세요.");
   }
-  return assertTabPopupVisible(top, tab);
+  const doc = await assertTabPopupVisible(top, tab);
+  // 확인을 기다리는 사이 멈췄거나 묶음이 깨졌으면(#349) 부른 쪽이 보내지 않게 여기서 멈춘다.
+  if (turnTab.broken) throw new Error(turnTab.broken);
+  return doc;
 }
 
 // 팝업 창의 요청(#349): 묶음이 깨졌으면, 또는 도구가 동작할 탭이 있어야 할 창에 없으면(원래 탭·탭 팝업은 묶인 창, 따라가는 팝업 창은
@@ -434,6 +437,8 @@ export async function callContentTool<T = unknown>(
   const send = async (): Promise<ContentResponse<T>> => {
     // 탭으로 열린 팝업이면 기다린 뒤에도 앞에 보이는지 다시 보고, 확인한 문서에만 보낸다.
     const documentId = await recheckTabPopup(turnTab, tabId);
+    // 확인을 기다리는 사이 그 턴이 멈췄거나 묶음이 깨졌으면 보내지 않는다(#349 — 보내기 바로 앞, await 없이).
+    if ("tabId" in turnTab && turnTab.broken) throw new Error(turnTab.broken);
     const res = (await withTimeout(
       chrome.tabs.sendMessage(tabId, msg, documentId ? { documentId } : { frameId: 0 }) as Promise<ContentResponse<T>>,
       timeoutMs,

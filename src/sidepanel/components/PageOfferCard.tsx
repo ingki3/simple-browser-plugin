@@ -120,7 +120,8 @@ export function PageOfferCard({ id, offer, startOpen, autoDraft = true, initialD
       open,
       draft: { name, purpose, choices, hints, optional: [...optional], overflow },
       saved: state === "saved",
-      drafted: autoTried.current || drafting || draftSeq.current > 0,
+      // 초안을 받아 끝난 뒤만 "물었음"으로 넘긴다 — 받는 중에 옮기면 새 화면이 처음 펼칠 때 다시 묻는다(받던 응답은 옛 화면에만 닿는다).
+      drafted: (autoTried.current || draftSeq.current > 0) && !drafting,
     });
     // choices는 modes·slots에서 만든다.
   }, [id, open, name, purpose, modes, slots, hints, optional, overflow, state, drafting]);

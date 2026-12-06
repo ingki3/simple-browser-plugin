@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { SETTINGS_KEY } from "@/lib/messages";
 import { SAVED_PAGES_KEY } from "@/lib/savedPages";
-import { surfaceInfo } from "../surface";
+import { onSurfaceWindowChange, surfaceInfo } from "../surface";
 
 export interface CurrentTab {
   windowId: number;
@@ -53,12 +53,19 @@ export function useCurrentTab(): { tab: CurrentTab | null; loadSeq: number } {
     const onStorage = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
       if (area === "local" && (SAVED_PAGES_KEY in changes || SETTINGS_KEY in changes)) void refresh();
     };
+    // 이 화면의 창이 바뀌면(#349 — 탭 패널을 다른 창으로 옮김) 새 창의 탭으로 다시 읽는다. 그 전까지의 값은 버린다.
+    const offSurface = onSurfaceWindowChange(() => {
+      windowId.current = surfaceInfo().browserWindowId;
+      setTab(null);
+      void refresh();
+    });
     chrome.tabs.onActivated.addListener(onActivated);
     chrome.tabs.onUpdated.addListener(onUpdated);
     chrome.storage.onChanged.addListener(onStorage);
     void refresh();
     return () => {
       alive = false;
+      offSurface();
       chrome.tabs.onActivated.removeListener(onActivated);
       chrome.tabs.onUpdated.removeListener(onUpdated);
       chrome.storage.onChanged.removeListener(onStorage);

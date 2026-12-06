@@ -342,10 +342,18 @@ export class ChatAgent {
   // 그대로 있는지(#349 — 다른 창으로 옮겨졌으면 묶음이 깨짐).
   private async tabsInWindow(turnTab: TurnTab, windowId: number): Promise<boolean> {
     if (!("tabId" in turnTab)) return true;
-    const want: Array<[number, number]> = [[turnTab.tabId, windowId], ...(turnTab.popups ?? []).map((p): [number, number] => [p.tabId, p.kind === "tab" ? windowId : p.windowId])];
-    for (const [id, win] of want) {
+    const want: Array<[number, number, boolean]> = [
+      [turnTab.tabId, windowId, true],
+      ...(turnTab.popups ?? []).map((p): [number, number, boolean] => [p.tabId, p.kind === "tab" ? windowId : p.windowId, false]),
+    ];
+    for (const [id, win, original] of want) {
       const tab = await chrome.tabs.get(id).catch(() => null);
-      if (!tab || tab.windowId !== win) return false;
+      // 이미 닫힌 따라가기 팝업은 도구가 다음에 걷어 낸다(창 불일치가 아님). 원래 탭이 없으면 실패.
+      if (!tab) {
+        if (original) return false;
+        continue;
+      }
+      if (tab.windowId !== win) return false;
     }
     return true;
   }
