@@ -122,7 +122,10 @@ test("HandoffBuffer: 순서대로 흘리고, 한도를 넘으면 overflow", () =
 
 test("validSnapshot: 대화 id가 같고 모양이 맞을 때만, 필요한 필드만 담는다", () => {
   const ok = validSnapshot({ conversationId: "c1", messages: [{ id: "m1", type: "user", text: "x" }], streaming: true, statusText: "s", hopProgress: { used: 1, limit: 30 }, chatGrants: [{ tool: "x" }], extra: 1 }, "c1");
-  assert.deepEqual(ok, { conversationId: "c1", messages: [{ id: "m1", type: "user", text: "x" }], streaming: true, statusText: "s", hopProgress: { used: 1, limit: 30 } });
+  assert.deepEqual(ok, { conversationId: "c1", messages: [{ id: "m1", type: "user", text: "x" }], streaming: true, statusText: "s", hopProgress: { used: 1, limit: 30 }, composer: "" });
+  assert.equal(validSnapshot({ conversationId: "c1", messages: [], composer: "쓰던 글" }, "c1").composer, "쓰던 글");
+  // 크기는 UTF-8 바이트로 잰다(한글 300만 자 ≈ 9MB는 넘는다).
+  assert.equal(validSnapshot({ conversationId: "c1", messages: [{ id: "m", type: "user", text: "가".repeat(3_000_000) }] }, "c1"), null);
   assert.equal(validSnapshot({ conversationId: "c2", messages: [] }, "c1"), null);
   assert.equal(validSnapshot({ conversationId: "c1", messages: [{ type: "user" }] }, "c1"), null);
   assert.equal(validSnapshot({ conversationId: "c1", messages: "x" }, "c1"), null);

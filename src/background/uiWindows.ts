@@ -114,6 +114,11 @@ function windowRect(w: chrome.windows.Window): Rect | null {
 // 같은 창에 대해 동시에 두 번 열지 않게(아이콘 연타·옮기기와 겹침).
 const opening = new Map<number, Promise<{ popupWindowId: number; created: boolean }>>();
 
+// 그 브라우저 창의 팝업을 지금 여는 중인지(#349 — 여는 중에는 같은 창의 옮기기를 시작하지 않는다).
+export function popupOpening(browserWindowId: number): boolean {
+  return opening.has(browserWindowId);
+}
+
 // 진행 중인 여는 작업이 모두 끝날 때까지(등록 전에 붙은 팝업 연결이 다시 판정하려고 기다린다, #349 계획 리뷰 P1-2).
 export async function pendingPopupOpens(): Promise<void> {
   await Promise.allSettled([...opening.values()]);

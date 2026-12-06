@@ -562,7 +562,7 @@ export function useChatSession() {
     const s = useChatStore.getState();
     if (s.surfaceMode !== "normal" || surfaceInfo().kind === "popup") return;
     if (s.localPending > 0) {
-      s.addInfo("팝업 창으로 옮기지 못했습니다", "이 페이지 기억하기를 처리하는 중입니다. 잠시 뒤 다시 눌러 주세요.");
+      s.addInfo("팝업 창으로 옮기지 못했습니다", "처리 중인 동작(이 페이지 기억하기·저장 카드 저장)이 끝난 뒤 다시 눌러 주세요.");
       return;
     }
     s.setSurfaceMode("moving");

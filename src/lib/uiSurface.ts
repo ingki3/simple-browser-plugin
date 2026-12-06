@@ -188,6 +188,8 @@ export class HandoffBuffer<M> {
 // (승인은 백그라운드 대화 객체가 callId로 받는다).
 export interface SurfaceSnapshot {
   conversationId: string;
+  // 입력창에 쓰던 글(#349 — 보내기 전이면 새 화면의 입력창에 그대로). 모델·로그로 가지 않는다.
+  composer: string;
   messages: unknown[];
   streaming: boolean;
   statusText: string | null;
@@ -196,6 +198,7 @@ export interface SurfaceSnapshot {
 
 export const SNAPSHOT_MAX_BYTES = 8 * 1024 * 1024;
 export const SNAPSHOT_MAX_MESSAGES = 5000;
+export const SNAPSHOT_MAX_COMPOSER = 20_000;
 
 // 모양과 크기 확인. 맞으면 필요한 필드만 담은 새 객체, 아니면 null.
 export function validSnapshot(raw: unknown, conversationId: string): SurfaceSnapshot | null {
@@ -212,10 +215,12 @@ export function validSnapshot(raw: unknown, conversationId: string): SurfaceSnap
     streaming: r.streaming === true,
     statusText: typeof r.statusText === "string" ? r.statusText.slice(0, 500) : null,
     hopProgress,
+    composer: typeof r.composer === "string" ? r.composer.slice(0, SNAPSHOT_MAX_COMPOSER) : "",
   };
   let size: number;
   try {
-    size = JSON.stringify(snap).length;
+    // UTF-8 바이트로 잰다(한글은 글자당 3바이트).
+    size = new TextEncoder().encode(JSON.stringify(snap)).length;
   } catch {
     return null;
   }

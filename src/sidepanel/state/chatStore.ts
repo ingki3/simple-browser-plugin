@@ -91,6 +91,8 @@ export type InactiveReason = "popup_open" | "detached" | "unknown_window" | "oth
 // 팝업 창으로 옮기는 화면 상태(lib/uiSurface.ts SurfaceSnapshot과 같은 모양).
 export interface ChatSnapshot {
   conversationId: string;
+  // 입력창에 쓰던 글(보내기 전).
+  composer?: string;
   messages: ChatMessage[];
   streaming: boolean;
   statusText: string | null;
@@ -106,6 +108,9 @@ interface ChatState {
   setChoicePicked: (callId: string, ids: string[]) => void;
   // 화면에서 보낸 뒤 대화에 카드를 더할 응답을 기다리는 수(#349 — 이 페이지 기억 등. 기다리는 동안은 옮기지 않는다).
   localPending: number;
+  // 옮겨 받은 입력창 글(#349). n이 바뀌면 입력창이 이 글로 채운다.
+  composerSeed: { text: string; n: number } | null;
+  setComposerText: (text: string) => void;
   bumpLocalPending: (d: 1 | -1) => void;
   setOfferCarry: (id: string, carry: { open: boolean; draft: LinkDraft; saved: boolean; drafted: boolean; drafting?: boolean }) => void;
   conversationId: string;
@@ -164,12 +169,18 @@ let msgCounter = 0;
 const DOC_PREFIX = crypto.randomUUID().slice(0, 8);
 const mid = () => `m${DOC_PREFIX}-${++msgCounter}`;
 // 저장 카드의 지금 상태(#349, 메시지 id → 펼침·고친 초안·저장함). 옮길 때만 읽는다.
+// 입력창의 지금 글(#349 — 옮길 때 snapshot이 읽는다. 다시 그리지 않으려고 상태 밖에 둔다).
+let composerText = "";
 const offerCarry = new Map<string, { open: boolean; draft: LinkDraft; saved: boolean; drafted: boolean; drafting?: boolean }>();
 
 export const useChatStore = create<ChatState>((set, get) => ({
   surfaceMode: "normal",
   inactiveReason: null,
   localPending: 0,
+  composerSeed: null,
+  setComposerText: (text) => {
+    composerText = text;
+  },
   bumpLocalPending: (d) => set((s) => ({ ...s, localPending: Math.max(0, s.localPending + d) })),
   setSurfaceMode: (mode, reason = null) => set((s) => ({ ...s, surfaceMode: mode, inactiveReason: mode === "inactive" ? reason : null })),
   snapshot: () => {
@@ -178,7 +189,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       const carry = m.type === "page_offer" ? offerCarry.get(m.id) : undefined;
       return carry && m.type === "page_offer" ? { ...m, carry } : m;
     });
-    return { conversationId: s.conversationId, messages, streaming: s.streaming, statusText: s.statusText, hopProgress: s.hopProgress };
+    return { conversationId: s.conversationId, messages, streaming: s.streaming, statusText: s.statusText, hopProgress: s.hopProgress, composer: composerText };
   },
   hydrate: (snap) =>
     set((s) => ({
@@ -200,6 +211,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       streaming: snap.streaming === true,
       statusText: typeof snap.statusText === "string" ? snap.statusText : null,
       hopProgress: snap.hopProgress ?? null,
+      composerSeed: typeof snap.composer === "string" && snap.composer ? { text: snap.composer, n: (s.composerSeed?.n ?? 0) + 1 } : s.composerSeed,
     })),
   // 화면 상태(메시지)에 넣지 않고 따로 둔다 — 카드가 다시 그려지며 또 적는 되먹임을 막는다(옮길 때 snapshot이 합친다).
   setOfferCarry: (id, carry) => {

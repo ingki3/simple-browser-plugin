@@ -83,7 +83,10 @@ export default [
       try {
         await h.tab.goto(`${h.base}/w1`);
         await h.tab.bringToFront();
+        await h.panel.fill("textarea.composer-input", "쓰던 글");
         const { popup, popupWindowId, W } = await moveToPopup(h);
+        expect((await popup.locator("textarea.composer-input").inputValue()) === "쓰던 글", "입력창에 쓰던 글이 함께 옮겨 간다");
+        await popup.fill("textarea.composer-input", "");
         expect(W === (await windowOfTab(h, h.tab)), `팝업은 패널·시험 탭의 창에 묶인다(W=${W})`);
         await h.panel.locator(".surface-notice").waitFor({ timeout: 5000 });
         expect((await h.panel.locator(".surface-notice").innerText()).includes("팝업 창에서 사용 중"), "패널은 '팝업 창에서 사용 중'");

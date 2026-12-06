@@ -140,6 +140,8 @@ export function PageOfferCard({ id, offer, startOpen, autoDraft = true, initialD
 
   const save = async () => {
     setState("saving");
+    // 저장 응답을 기다리는 동안은 팝업 창으로 옮기지 않는다(#349 — 응답이 옛 화면에만 닿아 저장 결과를 잃지 않게).
+    useChatStore.getState().bumpLocalPending(1);
     try {
       const res = (await chrome.runtime.sendMessage({
         kind: "save_page",
@@ -173,6 +175,8 @@ export function PageOfferCard({ id, offer, startOpen, autoDraft = true, initialD
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setState("error");
+    } finally {
+      useChatStore.getState().bumpLocalPending(-1);
     }
   };
 

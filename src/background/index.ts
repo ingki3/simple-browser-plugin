@@ -1,7 +1,7 @@
 import { keepassxcAssociate, keepassxcForget, keepassxcStatus } from "./keepassxc";
 import { PORT_NAME, SETTINGS_KEY, type BgToPanel, type PanelToBg, type Settings, type ToolbarOpens } from "@/lib/messages";
 import { HandoffBuffer, isPanelUrl, surfaceActive, surfaceBrowserWindow, surfaceKey, surfaceOf, validSnapshot, type Surface, type SurfaceSnapshot } from "@/lib/uiSurface";
-import { bindingOfPopup, onBindingChange, openPopupWindow, panelUrl, pendingPopupOpens, popupBindings, popupOfBrowser, uiWindowsReady } from "./uiWindows";
+import { bindingOfPopup, onBindingChange, openPopupWindow, panelUrl, pendingPopupOpens, popupOpening, popupBindings, popupOfBrowser, uiWindowsReady } from "./uiWindows";
 import { PARK_TTL_MS, ParkedConversations, prevDisconnectDetail, type PanelClose, type ResumeMissing } from "@/lib/panelLink";
 import { normalizeSettings } from "@/lib/settings";
 import { ChatAgent } from "./agent/chatAgent";
@@ -251,8 +251,9 @@ function tryClaim(popupWindowId: number): void {
 // (같은 옮기기 절차 — 대화를 잃지 않게). 없으면 빈 팝업을 연다.
 async function openPopupFromAction(windowId: number): Promise<void> {
   await uiWindowsReady;
+  const moving = () => [...handoffs.values()].some((h) => h.browserWindowId === windowId);
   // 이 창의 대화를 옮기는 중이면 그 옮기기가 팝업을 연다(따로 빈 팝업을 열면 옮기기가 실패하고 승인할 화면이 사라진다).
-  if ([...handoffs.values()].some((h) => h.browserWindowId === windowId)) return;
+  if (moving()) return;
   if (popupOfBrowser(windowId)) {
     await openPopupWindow(windowId);
     return;
@@ -265,14 +266,14 @@ async function openPopupFromAction(windowId: number): Promise<void> {
     return links.find((l) => l.surface()?.kind === "sidepanel") ?? links[0];
   };
   let panel: PanelLink | undefined = findPanel();
-  // 그 창의 패널이 다시 연결하는 중이면(#243 — 쉬던 대화를 보관함에 둠) 잠깐 기다렸다가 그 패널을 거쳐 옮긴다(빈 팝업을 먼저 열면
-  // 다시 연결한 패널이 대화를 잇지 못한다).
-  const parkedHere = () => parked.some((v) => v.key === `sidepanel:${windowId}` || v.key === `tab:${windowId}`);
-  if (!panel && parkedHere()) {
-    // 보관이 남아 있는 동안(최대 보관 기한) 기다린다. 다시 연결한 패널이 이어 받으면 보관에서 빠지고 그 패널을 거쳐 옮긴다.
-    const until = Date.now() + PARK_TTL_MS + 1_000;
-    while (!panel && Date.now() < until && (parkedHere() || findPanel())) {
+  // 그 창의 패널 문서가 살아 있는데 연결만 다시 하는 중이면(#243 — 쉬던 대화를 보관함에 둠) 잠깐(최대 3초) 기다렸다가 그 패널을 거쳐
+  // 옮긴다. 패널을 닫았으면(문서 없음) 기다리지 않고 바로 연다.
+  const parkedHere = parked.some((v) => v.key === `sidepanel:${windowId}` || v.key === `tab:${windowId}`);
+  if (!panel && parkedHere && (await panelDocumentAlive(windowId))) {
+    const until = Date.now() + 3_000;
+    while (!panel && Date.now() < until) {
       await new Promise((r) => setTimeout(r, 100));
+      if (moving()) return;
       // 다시 연결한 패널이 화면을 정하고 대화를 이어 받은(대화 객체가 붙은) 뒤에 옮긴다.
       const p = findPanel();
       panel = p?.agent() ? p : undefined;
@@ -287,7 +288,22 @@ async function openPopupFromAction(windowId: number): Promise<void> {
       /* port closed — 빈 팝업을 연다 */
     }
   }
+  // 확인과 열기 사이에 await를 두지 않는다 — 여는 중(opening)이 되면 같은 창의 move_begin은 거절된다.
+  if (moving() || popupOfBrowser(windowId)) return;
   await openPopupWindow(windowId);
+}
+
+// 그 창에 패널 문서(사이드 패널, 또는 일반 탭으로 연 패널)가 아직 있는지(브라우저가 알려 준 문서 목록). 모르면 false.
+async function panelDocumentAlive(windowId: number): Promise<boolean> {
+  const getContexts = (chrome.runtime as unknown as { getContexts?: (f: { contextTypes?: string[]; windowIds?: number[] }) => Promise<Array<{ documentUrl?: string }>> }).getContexts;
+  if (!getContexts) return false;
+  try {
+    // 문서 종류 값은 Chrome 버전마다 달라(사이드 패널 종류는 늦게 생김) 창과 주소로만 고른다.
+    const ctx = await getContexts({ windowIds: [windowId] });
+    return ctx.some((c) => isPanelUrl(c.documentUrl, panelUrl()));
+  } catch {
+    return false;
+  }
 }
 
 // 등록부가 바뀌면(팝업 생김·닫힘·묶인 창 닫힘) 영향받는 연결을 정리하고 화면 상태를 다시 알린다.
@@ -687,7 +703,7 @@ chrome.runtime.onConnect.addListener((port) => {
         const conversationId = String(msg.conversationId);
         const W = surface && surface.kind !== "popup" ? surface.windowId : null;
         // 창마다 옮기기는 하나만(이 시점에 예약 — 같은 창의 다른 패널이 겹쳐 옮기지 않게).
-        if (W === null || popupOfBrowser(W) || [...handoffs.values()].some((x) => x.browserWindowId === W)) {
+        if (W === null || popupOfBrowser(W) || popupOpening(W) || [...handoffs.values()].some((x) => x.browserWindowId === W)) {
           post({ kind: "move_failed", conversationId, message: "이 창에서는 팝업 창으로 옮길 수 없습니다." });
           return;
         }

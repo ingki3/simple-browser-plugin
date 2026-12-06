@@ -62,6 +62,14 @@ export function Composer({ onSend, onAbort, needsKey, onOpenSettings }: Props) {
     },
   });
   const vs = voice.state;
+  // 입력창 글을 옮기기용으로 적어 두고(#349), 옮겨 받은 글이 오면 채운다.
+  const composerSeed = useChatStore((s) => s.composerSeed);
+  useEffect(() => {
+    useChatStore.getState().setComposerText(value);
+  }, [value]);
+  useEffect(() => {
+    if (composerSeed) setValue(composerSeed.text);
+  }, [composerSeed]);
   // 이 화면이 대화를 맡지 않게 되면(#349 — 팝업 창으로 옮김·다른 화면이 맡음) 녹음·받아쓰기를 버린다(숨긴 화면에서 보내지 않게).
   const surfaceMode = useChatStore((s) => s.surfaceMode);
   const cancelVoice = voice.cancel;

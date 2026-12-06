@@ -361,8 +361,8 @@ export class ChatAgent {
   // 지금 턴 탭(또는 따라가는 팝업)이 그 탭인지(#349 — 탭이 다른 창으로 옮겨졌을 때 이 대화가 쓰던 탭인지).
   involvesTab(tabId: number): boolean {
     const t = this.turnTab;
-    // 앞 턴에서 시작해 아직 도는 번역의 탭도 이 대화가 쓰는 탭이다(옮겨지면 멈춘다).
-    if (this.translatedTabs.has(tabId)) return true;
+    // 앞 턴에서 시작해 아직 도는 번역(세션이 살아 있음)의 탭도 이 대화가 쓰는 탭이다(옮겨지면 멈춘다). 실패·끝난 번역의 탭은 아니다.
+    if (this.translationSessions.has(tabId)) return true;
     return "tabId" in t && (t.tabId === tabId || !!t.popups?.some((p) => p.tabId === tabId));
   }
 
@@ -371,7 +371,7 @@ export class ChatAgent {
   async turnInWindow(windowId: number): Promise<boolean> {
     const t = this.turnTab;
     const allowed = new Set<number>([windowId, ...("tabId" in t ? (t.popups ?? []).filter((p) => p.kind !== "tab").map((p) => p.windowId) : [])]);
-    for (const id of this.translatedTabs) {
+    for (const id of this.translationSessions.keys()) {
       const tab = await chrome.tabs.get(id).catch(() => null);
       if (tab && !allowed.has(tab.windowId)) return false;
     }
