@@ -141,7 +141,7 @@ interface PanelLink {
   // 옮기는 중이면 그 인계 기록 id.
   moving: string | null;
   // 새 팝업 창의 연결이 인계를 받는다.
-  claim: (h: Handoff) => void;
+  claim: (h: Handoff) => boolean;
 }
 
 // 대화를 팝업 창으로 옮기는 중인 기록(#349). 옛 연결에서 떼어 낸 대화 객체를 들고, 새 팝업 창의 첫 연결이 받을 때까지
@@ -172,6 +172,8 @@ const TAB_MOVED = { title: "작업을 멈췄습니다", message: "작업하던 �
 const panelLinks = new Set<PanelLink>();
 // 팝업 창마다 대화를 맡는 연결 하나(#349 — 먼저 붙은 연결, 끊기면 풀림).
 const popupOwners = new Map<number, PanelLink>();
+// 창마다 본 패널 문서(사이드 패널·탭 패널, #349). 아이콘을 누를 때 그 창의 패널 문서가 아직 살아 있는지(연결만 다시 하는 중인지) 본다.
+const knownPanelDocs = new Map<number, Set<string>>();
 
 function handoffSink(h: Handoff): { postMessage: (m: BgToPanel) => void } {
   return {
@@ -239,10 +241,14 @@ function tryClaim(popupWindowId: number): void {
   const owner = popupOwners.get(popupWindowId);
   const h = handoffForPopup(popupWindowId);
   if (!owner || !h || owner.agent()) return;
+  // 새 화면이 화면 상태와 쌓인 출력을 실제로 받았을 때만 옮기기를 끝낸다(#349 — 보내다 끊기면 옛 패널을 닫지 않고 실패로 처리).
+  if (!owner.claim(h)) {
+    failHandoff(h, "팝업 창에 대화를 넘기지 못했습니다.");
+    return;
+  }
   handoffs.delete(h.id);
   h.claimed = true;
   if (h.timer !== null) clearTimeout(h.timer);
-  owner.claim(h);
   finishFrom(h);
   for (const l of panelLinks) l.notifySurface();
 }
@@ -258,6 +264,7 @@ async function openPopupFromAction(windowId: number): Promise<void> {
     await openPopupWindow(windowId);
     return;
   }
+  const hasParked = () => parked.some((v) => v.key === `sidepanel:${windowId}` || v.key === `tab:${windowId}`);
   const findPanel = () => {
     const links = [...panelLinks].filter((l) => {
       const s = l.surface();
@@ -268,19 +275,22 @@ async function openPopupFromAction(windowId: number): Promise<void> {
   let panel: PanelLink | undefined = findPanel();
   // 그 창의 패널 문서가 살아 있는데 연결만 다시 하는 중이면(#243 — 쉬던 대화를 보관함에 둠) 잠깐(최대 3초) 기다렸다가 그 패널을 거쳐
   // 옮긴다. 패널을 닫았으면(문서 없음) 기다리지 않고 바로 연다.
-  const parkedDocs: string[] = [];
+  // 그 창에서 본 패널 문서(보관한 대화 유무와 관계없이 — 쓰던 글만 있는 패널도) 중 살아 있는 것이 있으면 다시 연결을 기다린다.
+  const docs = new Set<string>(knownPanelDocs.get(windowId) ?? []);
   parked.some((v) => {
-    if ((v.key === `sidepanel:${windowId}` || v.key === `tab:${windowId}`) && v.documentId) parkedDocs.push(v.documentId);
+    if ((v.key === `sidepanel:${windowId}` || v.key === `tab:${windowId}`) && v.documentId) docs.add(v.documentId);
     return false;
   });
-  if (!panel && parkedDocs.length && (await panelDocumentAlive(parkedDocs))) {
+  const alive = !panel && docs.size ? await panelDocumentAlive([...docs]) : false;
+  if (!panel && docs.size && !alive) knownPanelDocs.delete(windowId);
+  if (!panel && alive) {
     const until = Date.now() + 3_000;
     while (!panel && Date.now() < until) {
       await new Promise((r) => setTimeout(r, 100));
       if (moving()) return;
-      // 다시 연결한 패널이 화면을 정하고 대화를 이어 받은(대화 객체가 붙은) 뒤에 옮긴다.
+      // 다시 연결한 패널이 화면을 정하고, 보관한 대화가 있었으면 이어 받은(대화 객체가 붙은) 뒤에 옮긴다.
       const p = findPanel();
-      panel = p?.agent() ? p : undefined;
+      panel = p && (p.agent() || !hasParked()) ? p : undefined;
     }
     panel ??= findPanel();
     // 살아 있는 패널이 끝내 다시 연결하지 않았다 — 빈 팝업을 열면 그 패널이 보관한 대화를 잇지 못하니 열지 않는다(다시 누르면 된다).
@@ -568,6 +578,14 @@ chrome.runtime.onConnect.addListener((port) => {
     if (surface.kind === "popup" && surface.browserWindowId !== null && !popupOwners.has(surface.popupWindowId)) popupOwners.set(surface.popupWindowId, link);
     debugLog("ui:surface", `${surface.kind}${surface.kind === "popup" ? ` 창 ${surface.popupWindowId} → ${surface.browserWindowId ?? "없음"}` : ` 창 ${surface.windowId ?? "모름"}`}`);
     // 옮겨 받을 대화가 있으면 먼저 넘긴 뒤(handoff_snapshot) 화면 상태를 알린다 — 팝업은 화면 상태를 받을 때까지 동작을 보내지 않는다.
+    if (surface.kind !== "popup" && surface.windowId !== null) {
+      const docId = (sender as { documentId?: string }).documentId;
+      if (docId) {
+        const set = knownPanelDocs.get(surface.windowId) ?? new Set<string>();
+        set.add(docId);
+        knownPanelDocs.set(surface.windowId, set);
+      }
+    }
     if (surface.kind === "popup") tryClaim(surface.popupWindowId);
     surfaceSettled = true;
     link.notifySurface();
@@ -888,14 +906,19 @@ chrome.runtime.onConnect.addListener((port) => {
     },
     claim: (h) => {
       debugLog("ui:move_claim", `팝업 창 ${h.popupWindowId} · 쌓인 출력 ${h.buffer.items.length}개${h.stopped ? " · 멈춤" : ""}`);
-      post({ kind: "handoff_snapshot", snapshot: h.snapshot });
-      h.buffer.drainTo((m) => port.postMessage(m));
-      if (h.stopped) post({ kind: "turn_stopped", title: h.stopped.title, message: h.stopped.message });
+      try {
+        port.postMessage({ kind: "handoff_snapshot", snapshot: h.snapshot } satisfies BgToPanel);
+        if (!h.buffer.drainTo((m) => port.postMessage(m))) return false;
+        if (h.stopped) port.postMessage({ kind: "turn_stopped", title: h.stopped.title, message: h.stopped.message } satisfies BgToPanel);
+      } catch {
+        return false;
+      }
       if (h.agent) {
         agent = h.agent;
         activeConversationId = h.conversationId;
         h.agent.attachPort(port);
       }
+      return true;
     },
     close: () => {
       if (disconnected) return;

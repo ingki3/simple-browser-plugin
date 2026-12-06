@@ -825,6 +825,12 @@ export async function continueRepeatTask(
   }
   let windowId: number | undefined;
   let openedTabId: number | undefined;
+  // 연 작업 탭이 준비 중에 다른 창으로 옮겨졌는지(#349 — 이벤트로 적어 두고 준비 확인의 맨 끝에서 기다림 없이 본다).
+  let movedAway = false;
+  const onDetached = (tabId: number) => {
+    if (tabId === openedTabId) movedAway = true;
+  };
+  if (opts.windowId !== undefined) chrome.tabs.onDetached.addListener(onDetached);
   return runContinue({
     cancelled: opts.cancelled,
     // 등록한 주소로 새 탭을 연다(확인용 탭은 확인이 끝날 때 닫았다). 지금 활성 탭으로 대신하지 않는다.
@@ -839,14 +845,15 @@ export async function continueRepeatTask(
     // 탭을 준비하는 사이 작업을 지웠거나 상태가 바뀌었으면 시작하지 않는다.
     verify: async () => {
       await announce();
-      const still = (await load()).find((t) => t.id === id);
-      if (!still || still.status !== "started" || still.revision !== claimed.revision) throw new Error("그 사이 작업이 지워졌거나 바뀌었습니다.");
       // 팝업 창의 이어서 진행(#349): 준비하는 사이 작업 탭이 묶인 창을 떠났으면 시작하지 않는다(탭을 닫고 '조건 맞음'으로 되돌린다).
-      // 확인의 맨 끝에 둔다 — 이 뒤 인계까지는 기다림이 없다.
+      // 작업 상태 확인(아래)보다 먼저 한다 — 상태 확인이 맨 끝이어야 그 뒤 인계까지 기다림 없이 이어진다.
       if (opts.windowId !== undefined && openedTabId !== undefined) {
         const t = await chrome.tabs.get(openedTabId).catch(() => null);
         if (!t || t.windowId !== opts.windowId) throw new Error("작업 탭이 팝업 창이 묶인 브라우저 창을 떠났습니다. 다시 눌러 주세요.");
       }
+      const still = (await load()).find((t) => t.id === id);
+      if (!still || still.status !== "started" || still.revision !== claimed.revision) throw new Error("그 사이 작업이 지워졌거나 바뀌었습니다.");
+      if (movedAway) throw new Error("작업 탭이 팝업 창이 묶인 브라우저 창을 떠났습니다. 다시 눌러 주세요.");
     },
     focus: async () => {
       if (windowId !== undefined) await chrome.windows.update(windowId, { focused: true }).catch(() => {});
@@ -856,7 +863,7 @@ export async function continueRepeatTask(
       debugLog("repeat:continue", claimed.title);
     },
     release: () => releaseRepeatTask(id),
-  });
+  }).finally(() => chrome.tabs.onDetached.removeListener(onDetached));
 }
 
 // 이어서 진행을 실제로 시작하지 못했을 때(탭 실패·그 사이 새 대화·패널 닫힘) 조건 맞음으로 되돌린다.

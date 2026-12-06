@@ -81,6 +81,8 @@ export function Composer({ onSend, onAbort, needsKey, onOpenSettings }: Props) {
     const v = value.trim();
     // 응답 중 Enter로 보내면 백그라운드에서 두 턴이 같은 대화 기록에 동시에 쓴다.
     if (!v || streaming) return;
+    // 이 화면이 아직 대화를 맡지 않으면(#349 — 팝업 창이 연결 중) 보내지도 지우지도 않는다.
+    if (useChatStore.getState().surfaceMode !== "normal") return;
     // 키가 없으면 보내지 않고 설정을 연다. 쓴 글은 지우지 않는다.
     if (needsKey) {
       onOpenSettings();

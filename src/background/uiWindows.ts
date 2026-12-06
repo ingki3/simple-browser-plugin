@@ -214,7 +214,9 @@ export async function focusedBrowserWindowId(): Promise<number | null> {
 
 let boundsTimer: ReturnType<typeof setTimeout> | null = null;
 
-chrome.windows.onBoundsChanged?.addListener((w) => {
+chrome.windows.onBoundsChanged?.addListener(async (w) => {
+  // 워커를 깨운 첫 이동도 저장하게 등록부를 읽은 뒤 본다.
+  await uiWindowsReady;
   if (w.id === undefined || !bindingOfPopup(w.id)) return;
   const r = windowRect(w);
   if (!r) return;

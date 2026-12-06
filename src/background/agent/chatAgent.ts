@@ -360,6 +360,8 @@ export class ChatAgent {
 
   // 지금 턴 탭(또는 따라가는 팝업)이 그 탭인지(#349 — 탭이 다른 창으로 옮겨졌을 때 이 대화가 쓰던 탭인지).
   involvesTab(tabId: number): boolean {
+    // 끝난 턴의 탭은 아니다(다음 턴은 시작할 때 창을 다시 본다).
+    if (this.idle()) return false;
     const t = this.turnTab;
     return "tabId" in t && (t.tabId === tabId || !!t.popups?.some((p) => p.tabId === tabId));
   }
