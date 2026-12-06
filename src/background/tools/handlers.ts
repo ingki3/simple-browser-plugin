@@ -39,8 +39,10 @@ export interface FollowedPopup {
   documentId?: string;
   checked?: boolean;
 }
+// boundWindowId: 팝업 창의 요청(#349)이 묶인 브라우저 창. 원래 탭은 도구를 실행할 때마다 이 창에 있어야 한다.
+// broken: 묶음이 깨짐(탭이 다른 창으로 옮겨짐·묶인 창 닫힘). 이미 실행 중인 도구도 보내기·재시도 직전에 이것을 보고 멈춘다.
 export type TurnTab =
-  | { tabId: number; internal: boolean; popups?: FollowedPopup[]; originDocumentId?: string; tabNote?: string }
+  | { tabId: number; internal: boolean; popups?: FollowedPopup[]; originDocumentId?: string; tabNote?: string; boundWindowId?: number; broken?: string }
   | { error: string };
 
 // 따라가는 팝업 창 깊이 한도(팝업이 또 팝업을 여는 경우).
@@ -174,6 +176,7 @@ async function assertTabPopupVisible(top: FollowedPopup, tab: chrome.tabs.Tab): 
 // 다시 확인하고 그 문서 id를 돌려준다(보낼 메시지를 그 문서에 고정). 탭 팝업이 아니면 null(고정 없음).
 export async function recheckTabPopup(turnTab: TurnTab, tabId: number): Promise<string | null> {
   if ("error" in turnTab) return null;
+  await assertBinding(turnTab, tabId);
   const top = turnTab.popups?.[turnTab.popups.length - 1];
   if (!top || top.kind !== "tab" || top.tabId !== tabId) return null;
   let tab: chrome.tabs.Tab;
@@ -185,6 +188,21 @@ export async function recheckTabPopup(turnTab: TurnTab, tabId: number): Promise<
   }
   return assertTabPopupVisible(top, tab);
 }
+
+// 팝업 창의 요청(#349): 묶음이 깨졌으면, 또는 도구가 동작할 탭이 있어야 할 창에 없으면(원래 탭·탭 팝업은 묶인 창, 따라가는 팝업 창은
+// 따라가기 시작한 그 창) 멈춘다. 보내기·재시도 직전마다 부른다.
+export async function assertBinding(turnTab: TurnTab, tabId: number, known?: chrome.tabs.Tab): Promise<void> {
+  if ("error" in turnTab) return;
+  if (turnTab.broken) throw new Error(turnTab.broken);
+  if (turnTab.boundWindowId === undefined) return;
+  const followed = turnTab.popups?.find((p) => p.tabId === tabId);
+  const want = followed && followed.kind !== "tab" ? followed.windowId : turnTab.boundWindowId;
+  const tab = known ?? (await chrome.tabs.get(tabId).catch(() => null));
+  if (!tab || tab.windowId !== want) throw new Error(BINDING_BROKEN_ERROR);
+  if (turnTab.broken) throw new Error(turnTab.broken);
+}
+
+export const BINDING_BROKEN_ERROR = "작업하던 탭이 팝업 창이 묶인 브라우저 창을 떠나 작업하지 않았습니다. 사용자에게 그 창에서 다시 요청해 달라고 안내하세요.";
 
 // 탭 팝업의 확인한 문서에 첫 메시지를 보냈다(그 뒤로는 탭 안 이동을 허용 — 달력의 다음 달 등).
 function markTabPopupUsed(turnTab: TurnTab, tabId: number): void {
@@ -298,6 +316,7 @@ export async function resolveTurnTab(
   opts: { allowInternal?: boolean; originalTab?: boolean } = {},
 ): Promise<number> {
   if ("error" in turnTab) throw new Error(turnTab.error);
+  if (turnTab.broken) throw new Error(turnTab.broken);
   const current = opts.originalTab ? { tabId: turnTab.tabId, popup: false } : await currentToolTab(turnTab);
   const tabId = current?.tabId ?? turnTab.tabId;
   const isPopup = !!current?.popup;
@@ -311,6 +330,7 @@ export async function resolveTurnTab(
     if (isPopup) await pruneClosedPopups(turnTab);
     throw new Error(closedMsg);
   }
+  await assertBinding(turnTab, tabId, tab);
   // 승인을 기다리는 사이 그 탭이 이 확장의 페이지(도우미 화면·설정)로 바뀌었으면 건드리지 않는다(#349 — 실행할 때 다시 본다).
   if (ownExtensionPage(tab.url) || ownExtensionPage(tab.pendingUrl)) throw new Error(UI_PAGE_TARGET_ERROR);
   if (!opts.allowInternal && isBrowserInternalUrl(tab.url)) {

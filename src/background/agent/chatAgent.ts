@@ -65,6 +65,7 @@ import {
   ContentError,
   topDocumentId,
   captureTurnTab,
+  BINDING_BROKEN_ERROR,
   currentToolTab,
   inheritPopups,
   takeTabNote,
@@ -355,20 +356,25 @@ export class ChatAgent {
     return "tabId" in t && (t.tabId === tabId || !!t.popups?.some((p) => p.tabId === tabId));
   }
 
-  // 옮겨 받을 때(#349): 진행 중인 턴의 탭과 아직 도는 번역의 탭이 새 화면이 묶인 브라우저 창에 있는지.
+  // 옮기기를 시작할 때(#349): 진행 중인 턴의 탭과 아직 도는 번역의 탭이 새 화면이 묶일 브라우저 창에 있는지. 따라가는 사이트 팝업 창의
+  // 탭은 그 창에 그대로 있으면 된다.
   async turnInWindow(windowId: number): Promise<boolean> {
+    const t = this.turnTab;
+    const allowed = new Set<number>([windowId, ...("tabId" in t ? (t.popups ?? []).filter((p) => p.kind !== "tab").map((p) => p.windowId) : [])]);
     for (const id of this.translatedTabs) {
       const tab = await chrome.tabs.get(id).catch(() => null);
-      if (tab && tab.windowId !== windowId) return false;
+      if (tab && !allowed.has(tab.windowId)) return false;
     }
     if (this.idle()) return true;
-    return this.tabsInWindow(this.turnTab, windowId);
+    return this.tabsInWindow(t, windowId);
   }
 
   // 묶음이 깨짐(#349 — 묶인 창 닫힘·작업 탭이 다른 창으로 옮겨짐·옮기다 넘침): 진행 중인 것을 멈추고 턴 탭·따라가기 상태를 버린다
   // (다음 턴이 깨진 따라가기를 이어 받지 않게). 진행 중이었으면 화면에 turn_stopped(응답 중 표시·미결 카드 정리 + 안내)를 보낸다.
   breakBinding(title: string, message: string): boolean {
     const busy = !this.idle();
+    // 이미 실행 중인 도구가 들고 있는 턴 탭에도 깨짐을 적는다(보내기·재시도 직전에 본다).
+    if ("tabId" in this.turnTab) this.turnTab.broken = BINDING_BROKEN_ERROR;
     this.abort();
     this.turnTab = { error: TAB_LEFT_WINDOW_ERROR };
     if (busy) this.send({ kind: "turn_stopped", title, message });
@@ -876,6 +882,7 @@ export class ChatAgent {
       endKeepalive();
       return;
     }
+    if (opts.windowId !== undefined && "tabId" in turnTab) turnTab.boundWindowId = opts.windowId;
     if (opts.windowId !== undefined && "tabId" in turnTab && !(await this.tabsInWindow(turnTab, opts.windowId))) {
       if (quietStale()) return;
       this.turnTab = { error: TAB_LEFT_WINDOW_ERROR };

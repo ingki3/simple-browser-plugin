@@ -394,6 +394,32 @@ export default [
       }
     },
   },
+  {
+    name: "다른 창의 탭에서 승인을 기다리는 대화는 옮기지 않고(창을 먼저 확인), 패널에서 그대로 승인할 수 있다",
+    pages: { "/t": T_PAGE },
+    async run(h) {
+      await setup(h);
+      const extra = [];
+      try {
+        const w3 = await newWindow(h, [`${h.base}/t`]);
+        extra.push(w3.id);
+        await focus(h, w3.id);
+        const r = await h.turn([findC, { click: "누르기" }, { text: "끝" }], { noReload: true, keepRunning: true });
+        expect(r.stoppedAtCard, "누르기 카드에서 기다림");
+        await h.panel.click("button.open-window-btn");
+        await waitUntil(async () => (await h.panel.getByText("다른 브라우저 창의 탭").count()) > 0, {
+          label: "옮기지 않음 안내",
+          detail: async () => `${JSON.stringify(await bindings(h))} ${JSON.stringify(await surfaces(h))} ${h.logs.filter((l) => /turn:tab|ui:/.test(l)).slice(-6).join(" | ")}`,
+        });
+        expect((await bindings(h)).length === 0, "팝업을 만들지 않음");
+        await h.panel.locator(".tool-pending:not(.resolved) .btn-approve").click();
+        const w3page = h.ctx.pages().find((p) => p.url().startsWith(`${h.base}/t`) && p !== h.tab);
+        await waitUntil(async () => (await w3page?.locator("#out").innerText()) === "눌림", { label: "패널 승인으로 누름" });
+      } finally {
+        await cleanup(h, extra);
+      }
+    },
+  },
 ];
 
 void Fail;

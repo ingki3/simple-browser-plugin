@@ -137,7 +137,7 @@ interface PanelLink {
   // 묶음이 깨짐(팝업 연결만 — 묶인 창 닫힘·작업 탭이 다른 창으로 옮겨짐).
   breakBinding: (title: string, message: string) => void;
   // 옮기다 되돌아옴(#349 — 팝업을 만들지 못함): 대화 객체와 쌓인 출력을 이 연결에 되돌린다.
-  restore: (h: Handoff) => void;
+  restore: (h: Handoff, message: string) => void;
   // 옮기는 중이면 그 인계 기록 id.
   moving: string | null;
   // 새 팝업 창의 연결이 인계를 받는다.
@@ -195,7 +195,7 @@ function failHandoff(h: Handoff, message: string): void {
   debugLog("ui:move_failed", message, "warn");
   const from = h.from;
   if (h.popupWindowId === null && from && !h.buffer.overflow && !h.stopped && panelLinks.has(from)) {
-    from.restore(h);
+    from.restore(h, message);
     return;
   }
   h.agent?.abort();
@@ -203,8 +203,8 @@ function failHandoff(h: Handoff, message: string): void {
   if (from && panelLinks.has(from)) {
     from.moving = null;
     try {
-      from.port.postMessage({ kind: "turn_stopped", title: "팝업 창으로 옮기지 못했습니다", message } satisfies BgToPanel);
-      from.port.postMessage({ kind: "move_failed", conversationId: h.conversationId, message } satisfies BgToPanel);
+      // 대화 객체를 멈췄으니 옛 패널은 새 대화로 비운다(허락 표시도 지운다).
+      from.port.postMessage({ kind: "move_failed", conversationId: h.conversationId, message, lost: true } satisfies BgToPanel);
     } catch {
       /* port closed */
     }
@@ -302,6 +302,20 @@ chrome.tabs.onDetached.addListener((tabId) => {
   }
 });
 
+// 탭으로 연 패널의 탭이 다른 창으로 옮겨지면 그 연결을 끊는다(#349 — 다시 연결하며 화면(창)을 새로 정한다).
+chrome.tabs.onAttached.addListener((tabId) => {
+  for (const l of [...panelLinks]) {
+    if (l.surface()?.kind === "tab" && l.port.sender?.tab?.id === tabId) {
+      l.close();
+      try {
+        l.port.disconnect();
+      } catch {
+        /* already closed */
+      }
+    }
+  }
+});
+
 // 옮기는 중인 대화 객체에도 설정 변경을 알린다(연결의 감시에서 빠져 있으므로).
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local" || !changes[SETTINGS_KEY] || !handoffs.size) return;
@@ -391,6 +405,8 @@ chrome.runtime.onConnect.addListener((port) => {
   // 사용자의 대화 동작(요청·중단·새 대화·이어서 진행)마다 올린다. 이어서 진행의 준비를 기다리는 사이 이 값이 바뀌면
   // 그 준비는 버린다(사용자가 연 새 대화를 덮지 않게, #138).
   let actionSeq = 0;
+  // 준비 중인 반복 작업 이어서 진행·페이지 제안 실행 수(#349 — 그 사이에는 옮기지 않는다).
+  let preparing = 0;
   let disconnected = false;
   const connectedAt = Date.now();
   let lastHeartbeatAt: number | null = null;
@@ -539,6 +555,7 @@ chrome.runtime.onConnect.addListener((port) => {
         const taskId = String(msg.taskId);
         const seq = actionSeq;
         // 기다리는 사이 다른 대화 동작이 있었거나 패널이 닫혔으면 시작하지 않는다(연 탭은 닫고 다시 누를 수 있게 되돌린다, #145).
+        preparing += 1;
         continueRepeatTask(taskId, {
           cancelled: () => seq !== actionSeq || disconnected || !isActive(),
           // 팝업 창이면 작업 탭을 묶인 브라우저 창에 연다(#349).
@@ -556,6 +573,9 @@ chrome.runtime.onConnect.addListener((port) => {
             // 그 사이 사용자가 다른 대화 동작을 했으면 알리지 않는다(새 대화의 화면 상태를 덮지 않게).
             if (seq !== actionSeq || disconnected) return;
             post({ kind: "error", message: `반복 작업을 이어서 진행하지 못했습니다(${err instanceof Error ? err.message : String(err)}).` });
+          })
+          .finally(() => {
+            preparing -= 1;
           });
         return;
       }
@@ -565,6 +585,7 @@ chrome.runtime.onConnect.addListener((port) => {
         const runId = String(msg.runId);
         const conversationId = String(msg.conversationId);
         const seq = actionSeq;
+        preparing += 1;
         checkSuggestionRun(boundWindow !== undefined ? { ...msg, windowId: boundWindow } : msg)
           .then(({ rule, tabId, url, documentId }) => {
             if (seq !== actionSeq || disconnected || !isActive()) return;
@@ -585,6 +606,9 @@ chrome.runtime.onConnect.addListener((port) => {
           .catch((err: unknown) => {
             if (seq !== actionSeq || disconnected) return;
             post({ kind: "suggestion_failed", runId, message: err instanceof Error ? err.message : String(err) });
+          })
+          .finally(() => {
+            preparing -= 1;
           });
         return;
       }
@@ -623,6 +647,10 @@ chrome.runtime.onConnect.addListener((port) => {
           post({ kind: "move_failed", conversationId, message: "이 창에서는 팝업 창으로 옮길 수 없습니다." });
           return;
         }
+        if (preparing > 0) {
+          post({ kind: "move_failed", conversationId, message: "준비 중인 작업(반복 작업 이어서 진행·페이지 제안)이 끝난 뒤 다시 눌러 주세요." });
+          return;
+        }
         actionSeq += 1;
         let moved = agent;
         if (moved && activeConversationId !== conversationId) {
@@ -651,7 +679,16 @@ chrome.runtime.onConnect.addListener((port) => {
         activeConversationId = null;
         link.moving = h.id;
         debugLog("ui:move_begin", `브라우저 창 ${W}${moved ? ` · 대화 ${moved.idle() ? "쉬는 중" : "진행 중"}` : " · 대화 없음"}`);
-        post({ kind: "move_ready", conversationId });
+        // 대화가 쓰는 탭(턴 탭·따라가는 탭·번역 중인 탭)이 그 창에 있을 때만 옮긴다 — 확인한 뒤에 화면 상태를 받는다(받은 뒤 확인하지 않는다).
+        // 확인하는 사이 이 연결은 이미 moving이라 승인·요청을 받지 않고, 탭이 옮겨지면 인계 기록의 감시가 멈춘다.
+        void (moved ? moved.turnInWindow(W) : Promise.resolve(true)).then((ok) => {
+          if (!handoffs.has(h.id)) return;
+          if (!ok) {
+            failHandoff(h, "이 대화가 다른 브라우저 창의 탭에서 작업하고 있어 이 창의 팝업 창으로 옮기지 않았습니다.");
+            return;
+          }
+          post({ kind: "move_ready", conversationId });
+        });
         return;
       }
     }
@@ -753,17 +790,16 @@ chrome.runtime.onConnect.addListener((port) => {
     breakBinding: (title, message) => {
       agent?.breakBinding(title, message);
     },
-    restore: (h) => {
+    restore: (h, message) => {
       link.moving = null;
       h.buffer.drainTo((m) => port.postMessage(m));
       agent = h.agent;
       activeConversationId = h.agent ? h.conversationId : null;
       if (h.agent) h.agent.attachPort(port);
-      post({ kind: "move_failed", conversationId: h.conversationId, message: "팝업 창을 열지 못했습니다." });
+      post({ kind: "move_failed", conversationId: h.conversationId, message });
       link.notifySurface();
     },
     claim: (h) => {
-      const W = surface?.kind === "popup" ? surface.browserWindowId : null;
       debugLog("ui:move_claim", `팝업 창 ${h.popupWindowId} · 쌓인 출력 ${h.buffer.items.length}개${h.stopped ? " · 멈춤" : ""}`);
       post({ kind: "handoff_snapshot", snapshot: h.snapshot });
       h.buffer.drainTo((m) => port.postMessage(m));
@@ -772,13 +808,6 @@ chrome.runtime.onConnect.addListener((port) => {
         agent = h.agent;
         activeConversationId = h.conversationId;
         h.agent.attachPort(port);
-        // 진행 중인 턴의 탭이 이 팝업이 묶인 창에 없으면(사이드 패널이 다른 창의 탭에서 시작한 턴) 그 턴을 멈춘다.
-        const moved = h.agent;
-        if (W !== null) {
-          void moved.turnInWindow(W).then((ok) => {
-            if (!ok && agent === moved) moved.breakBinding(TAB_MOVED.title, "진행 중이던 작업의 탭이 팝업 창이 묶인 브라우저 창에 없어 작업을 멈췄습니다. 다시 요청해 주세요.");
-          });
-        }
       }
     },
     close: () => {

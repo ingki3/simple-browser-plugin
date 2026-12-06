@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useChatStore } from "../state/chatStore";
 import { useVoiceInput } from "../hooks/useVoiceInput";
 import { useSettings } from "../hooks/useSettings";
@@ -62,6 +62,12 @@ export function Composer({ onSend, onAbort, needsKey, onOpenSettings }: Props) {
     },
   });
   const vs = voice.state;
+  // 이 화면이 대화를 맡지 않게 되면(#349 — 팝업 창으로 옮김·다른 화면이 맡음) 녹음·받아쓰기를 버린다(숨긴 화면에서 보내지 않게).
+  const surfaceMode = useChatStore((s) => s.surfaceMode);
+  const cancelVoice = voice.cancel;
+  useEffect(() => {
+    if (surfaceMode === "moving" || surfaceMode === "inactive") cancelVoice();
+  }, [surfaceMode, cancelVoice]);
 
   const submit = () => {
     const v = value.trim();

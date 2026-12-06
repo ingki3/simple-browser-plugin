@@ -322,7 +322,8 @@ export type BgToPanel =
   // 옮기기(#349): 패널이 화면 상태를 보내도 된다 / 옮겼다 / 옮기지 못했다(대화는 이 화면에 그대로) / 아이콘에서 옮기기를 요청함.
   | { kind: "move_ready"; conversationId: string }
   | { kind: "move_done"; conversationId: string }
-  | { kind: "move_failed"; conversationId: string; message: string }
+  // lost: 옮기다 대화를 멈춰 이 화면의 대화를 이어 갈 수 없다(패널은 새 대화로 비운다).
+  | { kind: "move_failed"; conversationId: string; message: string; lost?: boolean }
   | { kind: "move_request" }
   // 새 팝업 창이 받은 옮긴 화면 상태(lib/uiSurface.ts SurfaceSnapshot). 이 뒤에 쌓였던 출력이 이어진다.
   | { kind: "handoff_snapshot"; snapshot: unknown }

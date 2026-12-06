@@ -126,8 +126,13 @@ export function useChatSession() {
         }
         case "move_failed":
           if (s.surfaceMode === "moving") s.setSurfaceMode("normal");
-          pushPanelDebug("move:failed", msg.message, "warn");
-          s.addInfo("팝업 창으로 옮기지 못했습니다", msg.message);
+          pushPanelDebug("move:failed", `${msg.lost ? "대화 멈춤 · " : ""}${msg.message}`, "warn");
+          if (msg.lost) {
+            // 옮기다 대화를 멈췄다 — 이 화면의 대화는 이어 갈 수 없으니 새 대화로 비운다(허락·맡김 표시도 함께).
+            lastRunId.current = "";
+            s.reset();
+          }
+          s.addInfo("팝업 창으로 옮기지 못했습니다", msg.lost ? `${msg.message} 진행 중이던 대화는 멈췄습니다. 새 대화로 다시 요청해 주세요.` : msg.message);
           return;
         case "move_request":
           // 아이콘(팝업 모드)이 이 패널의 대화를 팝업 창으로 옮기자고 한다(#349).
