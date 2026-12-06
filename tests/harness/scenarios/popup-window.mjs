@@ -147,7 +147,7 @@ export default [
         const card = popup.locator(`.tool-pending[data-call-id="${callId}"]:not(.resolved)`);
         await card.waitFor({ timeout: 5000 });
         expect((await popup.locator(".chat-grant-bar").count()) > 0, "대화 허락 표시가 팝업에 이어진다");
-        expect((await h.panel.locator(".tool-pending").count()) === 0, "옛 화면에는 카드(버튼)가 없다");
+        expect((await h.panel.locator(".tool-pending .btn-approve:visible").count()) === 0, "옛 화면에는 누를 수 있는 카드 버튼이 없다(대화 화면은 숨김)");
         // 옛 포트로 늦은 승인을 직접 보내도 받지 않는다.
         const mark = h.logs.length;
         await h.panel.evaluate((cid) => globalThis.__sbpPanel.post({ kind: "approve_tool", callId: cid }), callId);
@@ -364,6 +364,32 @@ export default [
         await sleep(1000);
         expect((await h.sw.evaluate(() => globalThis.__draftReqs.length)) === reqs, "초안을 다시 묻지 않음");
       } finally {
+        await cleanup(h);
+      }
+    },
+  },
+  {
+    name: "같은 창의 두 패널이 겹쳐 옮기려 하면 하나만 옮기고, 다른 패널은 거절된 뒤 쉬는 화면이 된다",
+    pages: { "/w1": W1_PAGE },
+    async run(h) {
+      await setup(h);
+      const other = await h.ctx.newPage();
+      try {
+        await other.goto(`chrome-extension://${h.extId}/src/sidepanel/index.html`);
+        await other.locator("textarea.composer-input").waitFor({ timeout: 5000 });
+        await h.tab.goto(`${h.base}/w1`);
+        await h.tab.bringToFront();
+        const { popup } = await waitPopupPage(h, async () => {
+          await h.panel.click("button.open-window-btn");
+          await other.evaluate(() => globalThis.__sbpPanel.post({ kind: "move_begin", conversationId: "겹침" }));
+        });
+        void popup;
+        expect((await bindings(h)).length === 1, "팝업은 하나");
+        await waitUntil(async () => (await other.locator(".surface-notice").count()) === 1, { label: "다른 패널은 쉬는 화면" });
+        const s = await surfaces(h);
+        expect(s.filter((x) => x.moving).length === 0 && (await h.sw.evaluate(() => globalThis.__sbpPorts.handoffCount())) === 0, `옮기는 중 남은 것 없음(${JSON.stringify(s)})`);
+      } finally {
+        await other.close().catch(() => {});
         await cleanup(h);
       }
     },

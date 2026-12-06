@@ -76,6 +76,8 @@ export type ChatMessage =
       // 카드의 지금 상태(#349 — 팝업 창으로 옮길 때 함께 가서 같은 상태로 다시 보인다. 옮겨 받은 카드는 초안을 자동으로 다시 묻지 않는다).
       carry?: { open: boolean; draft: LinkDraft; saved: boolean };
       initialSaved?: boolean;
+      // 옮겨 받은 카드의 고친 값(#349). 상태의 시작값으로만 쓴다.
+      carriedDraft?: LinkDraft;
     }
   // detail: 원래 오류 문구(자세히), action: 다음 행동 버튼(#130).
   | { id: string; type: "error"; message: string; detail?: string; action?: "settings" | "usage"; usageUrl?: string }
@@ -184,7 +186,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
               ...m,
               autoDraft: false,
               startOpen: m.carry ? m.carry.open : m.startOpen,
-              ...(m.carry ? { initialDraft: m.carry.draft, initialSaved: m.carry.saved } : {}),
+              ...(m.carry ? { carriedDraft: m.carry.draft, initialSaved: m.carry.saved } : {}),
             }
           : m,
       ),

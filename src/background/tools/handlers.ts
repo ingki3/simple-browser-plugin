@@ -47,17 +47,18 @@ export type TurnTab =
 export const MAX_FOLLOWED_POPUPS = 3;
 
 export const UI_PAGE_TARGET_ERROR =
-  "지금 탭이 도우미 화면(확장 페이지)이라 작업할 수 없습니다. 작업할 웹 페이지 탭을 앞에 띄운 뒤 다시 요청하세요.";
+  "지금 탭이 확장 페이지(도우미 화면·설정 등)라 작업할 수 없습니다. 작업할 웹 페이지 탭을 앞에 띄운 뒤 다시 요청하세요.";
 export const BOUND_WINDOW_GONE_ERROR = "팝업 창이 묶인 브라우저 창을 찾을 수 없습니다. 팝업 창을 닫고 브라우저 창에서 다시 여세요.";
 
-// 이 확장의 페이지(패널·설정 등)인지. 도우미 화면 자신은 작업 대상이 될 수 없다(#349 — 팝업 창이 웹 페이지로 이동하지 않게).
+// 확장 페이지(chrome-extension: — 이 확장의 패널·설정, 다른 확장의 페이지)인지. 작업 대상이 될 수 없다(#349 — 도우미 화면이
+// 웹 페이지로 이동하거나 다른 확장의 화면을 조작하지 않게). 턴 시작과 도구 실행 때 모두 본다.
 function ownExtensionPage(url: string | undefined): boolean {
-  return !!url && url.startsWith(chrome.runtime.getURL(""));
+  return !!url && /^chrome-extension:/i.test(url);
 }
 
 // 턴의 탭. windowId가 있으면(팝업 창의 요청, #349) 팝업이 묶인 브라우저 창의 활성 탭으로 정한다 — 마지막으로 포커스된 창(팝업 자신일
 // 수 있다)을 보지 않는다. 그 창은 일반 창이고 시크릿이 아니어야 하며, 확장 페이지(chrome-extension:)는 대상이 아니다.
-// windowId가 없으면(사이드 패널) 지금처럼 마지막으로 포커스된 창의 활성 탭이고, 이 확장의 페이지만 대상에서 뺀다.
+// windowId가 없으면(사이드 패널) 지금처럼 마지막으로 포커스된 창의 활성 탭이다. 어느 경우든 확장 페이지는 대상이 아니다.
 export async function captureTurnTab(windowId?: number): Promise<TurnTab> {
   try {
     let tab: chrome.tabs.Tab | undefined;
@@ -74,7 +75,7 @@ export async function captureTurnTab(windowId?: number): Promise<TurnTab> {
       [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
     }
     if (!tab?.id) return { error: "활성 탭을 찾을 수 없습니다." };
-    if (ownExtensionPage(tab.url) || (windowId !== undefined && /^chrome-extension:/i.test(tab.url ?? ""))) return { error: UI_PAGE_TARGET_ERROR };
+    if (ownExtensionPage(tab.url) || ownExtensionPage(tab.pendingUrl)) return { error: UI_PAGE_TARGET_ERROR };
     if (windowId !== undefined && tab.windowId !== windowId) return { error: BOUND_WINDOW_GONE_ERROR };
     return { tabId: tab.id, internal: isBrowserInternalUrl(tab.url) };
   } catch (err) {

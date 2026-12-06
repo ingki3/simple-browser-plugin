@@ -20,12 +20,14 @@ type Mode = ParamChoice["mode"];
 // 카드를 열면 모델에 초안(이름·용도·값마다 고정·자리·빼기·비워도 되는 자리)을 한 번 자동으로 묻고(이 턴의 요청·답·페이지
 // 글자를 함께 보낸다 — 사용자 결정으로 #129의 "누를 때만"을 바꿈), 사용자가 고쳐 저장한다. 주소에 결제·개인정보 단서가 보이면
 // 초안을 묻지 않고, 저장할 때 한 번 더 확인한다. 페이지 기억하기가 꺼져 있으면 묻지도 저장하지도 않는다.
-export function PageOfferCard({ id, offer, startOpen, autoDraft = true, initialDraft, initialSaved }: Props) {
+export function PageOfferCard({ id, offer, startOpen, autoDraft = true, initialDraft, carriedDraft, initialSaved }: Props) {
   const [open, setOpen] = useState(!!startOpen);
   // 방문 기록 추천(#175) 카드는 추천을 초기값으로 쓰고 초안을 묻지 않는다.
-  const init = initialDraft && initialDraft.choices.length === offer.params.length ? initialDraft : null;
-  const [name, setName] = useState(initialDraft?.name || offer.title);
-  const [purpose, setPurpose] = useState(initialDraft?.purpose ?? "");
+  // 옮겨 받은 카드(#349)는 앞 화면에서 고친 값으로 시작한다(방문 기록 추천과 달리 "다시 채우기"는 그대로 보인다).
+  const start = carriedDraft ?? initialDraft;
+  const init = start && start.choices.length === offer.params.length ? start : null;
+  const [name, setName] = useState(start?.name || offer.title);
+  const [purpose, setPurpose] = useState(start?.purpose ?? "");
   const [modes, setModes] = useState<Mode[]>(() => (init ? init.choices.map((c) => c.mode) : offer.params.map(() => "keep")));
   const [slots, setSlots] = useState<string[]>(() => (init ? init.choices.map((c) => (c.mode === "slot" ? c.slot : "")) : offer.params.map(() => "")));
   const [hints, setHints] = useState<Record<string, string>>(() => ({ ...(init?.hints ?? {}) }));

@@ -355,8 +355,12 @@ export class ChatAgent {
     return "tabId" in t && (t.tabId === tabId || !!t.popups?.some((p) => p.tabId === tabId));
   }
 
-  // 옮겨 받을 때(#349): 진행 중인 턴의 탭이 새 화면이 묶인 브라우저 창에 있는지. 쉬는 중이면 true.
+  // 옮겨 받을 때(#349): 진행 중인 턴의 탭과 아직 도는 번역의 탭이 새 화면이 묶인 브라우저 창에 있는지.
   async turnInWindow(windowId: number): Promise<boolean> {
+    for (const id of this.translatedTabs) {
+      const tab = await chrome.tabs.get(id).catch(() => null);
+      if (tab && tab.windowId !== windowId) return false;
+    }
     if (this.idle()) return true;
     return this.tabsInWindow(this.turnTab, windowId);
   }

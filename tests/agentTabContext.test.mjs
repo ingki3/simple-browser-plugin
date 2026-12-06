@@ -121,10 +121,10 @@ test("turnTabOf·tabLoaded·loadedPage", async () => {
   assert.deepEqual(await T.turnTabOf(1), { tabId: 1, internal: false });
   assert.deepEqual(await T.turnTabOf(2), { tabId: 2, internal: true });
   assert.deepEqual(await T.turnTabOf(9), { error: "작업 탭을 찾을 수 없습니다." });
-  // 이 확장의 페이지(도우미 화면·설정)는 작업 대상이 아니다(#349). 다른 확장 페이지는 지금처럼 탭으로 잡는다.
+  // 확장 페이지(이 확장의 도우미 화면·설정, 다른 확장)는 작업 대상이 아니다(#349).
   setTabs({ 3: { url: "chrome-extension://ext-id/src/sidepanel/index.html", status: "complete" }, 4: { url: "chrome-extension://other/x.html", status: "complete" } });
   assert.ok("error" in (await T.turnTabOf(3)));
-  assert.equal((await T.turnTabOf(4)).tabId, 4);
+  assert.ok("error" in (await T.turnTabOf(4)));
   setTabs({ 1: { url: "https://a.example/", status: "complete" }, 2: { url: "chrome://settings/", status: "complete" } });
   assert.equal(await T.tabLoaded(1), true);
   assert.equal(await T.tabLoaded(9), false);

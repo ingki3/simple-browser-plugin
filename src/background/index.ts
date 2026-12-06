@@ -212,6 +212,19 @@ function failHandoff(h: Handoff, message: string): void {
   }
 }
 
+// 옛 패널에 옮기기가 끝났다고 알린다 — 새 팝업의 연결이 대화를 받아 간 뒤에만(그 전에 사이드 패널을 닫으면 실패를 알릴 화면이 없다).
+function finishFrom(h: Handoff): void {
+  const from = h.from;
+  if (!from || !panelLinks.has(from)) return;
+  from.moving = null;
+  try {
+    from.port.postMessage({ kind: "move_done", conversationId: h.conversationId } satisfies BgToPanel);
+  } catch {
+    /* port closed */
+  }
+  from.notifySurface();
+}
+
 function handoffForPopup(popupWindowId: number): Handoff | null {
   for (const h of handoffs.values()) if (h.popupWindowId === popupWindowId && h.state === "await_claim") return h;
   return null;
@@ -226,6 +239,7 @@ function tryClaim(popupWindowId: number): void {
   h.claimed = true;
   if (h.timer !== null) clearTimeout(h.timer);
   owner.claim(h);
+  finishFrom(h);
 }
 
 // 아이콘(팝업 모드): 그 창에 팝업이 있으면 포커스만, 대화를 맡은 사이드 패널·탭 패널이 있으면 그 패널에 옮기기를 요청한다
@@ -604,7 +618,8 @@ chrome.runtime.onConnect.addListener((port) => {
         // 승인·요청은 받지 않는다(moving). 패널은 move_ready를 받은 뒤의 화면 상태를 보낸다(이 앞의 출력은 이미 패널에 닿았다).
         const conversationId = String(msg.conversationId);
         const W = surface && surface.kind !== "popup" ? surface.windowId : null;
-        if (W === null || popupOfBrowser(W)) {
+        // 창마다 옮기기는 하나만(이 시점에 예약 — 같은 창의 다른 패널이 겹쳐 옮기지 않게).
+        if (W === null || popupOfBrowser(W) || [...handoffs.values()].some((x) => x.browserWindowId === W)) {
           post({ kind: "move_failed", conversationId, message: "이 창에서는 팝업 창으로 옮길 수 없습니다." });
           return;
         }
@@ -661,20 +676,8 @@ chrome.runtime.onConnect.addListener((port) => {
     };
     openPopupWindow(h.browserWindowId, onCreated)
       .then(({ popupWindowId, created }) => {
-        if (h.claimed) {
-          // 창 생성 응답보다 새 팝업의 연결이 먼저 받아 갔다 — 옛 패널에만 알린다.
-          const from = h.from;
-          if (from && panelLinks.has(from)) {
-            from.moving = null;
-            try {
-              from.port.postMessage({ kind: "move_done", conversationId: h.conversationId } satisfies BgToPanel);
-            } catch {
-              /* port closed */
-            }
-            from.notifySurface();
-          }
-          return;
-        }
+        // 창 생성 응답보다 새 팝업의 연결이 먼저 받아 갔다(옛 패널에는 받을 때 알렸다).
+        if (h.claimed) return;
         if (!handoffs.has(h.id)) {
           // 그 사이 끝남(기한·실패) — 만든 창은 닫는다.
           if (created) chrome.windows.remove(popupWindowId).catch(() => {});
@@ -684,17 +687,7 @@ chrome.runtime.onConnect.addListener((port) => {
           failHandoff(h, "이 브라우저 창에는 이미 팝업 창이 있습니다.");
           return;
         }
-        const from = h.from;
-        if (from && panelLinks.has(from)) {
-          // 옛 패널은 이제 그 창에 팝업이 있어 대화를 맡지 않는다(옮기는 중 표시를 끝낸다).
-          from.moving = null;
-          try {
-            from.port.postMessage({ kind: "move_done", conversationId: h.conversationId } satisfies BgToPanel);
-          } catch {
-            /* port closed */
-          }
-          from.notifySurface();
-        }
+        // 옛 패널은 새 팝업이 받아 갈 때까지 "옮기는 중"이다(finishFrom).
         tryClaim(popupWindowId);
       })
       .catch((err: unknown) => failHandoff(h, err instanceof Error ? err.message : String(err)));

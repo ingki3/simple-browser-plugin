@@ -130,8 +130,12 @@ export function openPopupWindow(browserWindowId: number, onCreated?: (popupWindo
     await uiWindowsReady;
     const existing = popupOfBrowser(browserWindowId);
     if (existing) {
-      await chrome.windows.update(existing.popupWindowId, { focused: true }).catch(() => {});
-      return { popupWindowId: existing.popupWindowId, created: false };
+      const alive = await chrome.windows.update(existing.popupWindowId, { focused: true }).then(() => true, () => false);
+      if (alive) return { popupWindowId: existing.popupWindowId, created: false };
+      // 등록부에 남은 닫힌 창(이벤트를 놓침): 지우고(닫힌 것으로 알린 뒤) 새로 만든다.
+      dropBinding(existing.popupWindowId);
+      await save();
+      emit({ kind: "popup_closed", binding: existing });
     }
     let win: chrome.windows.Window;
     try {
@@ -145,27 +149,37 @@ export function openPopupWindow(browserWindowId: number, onCreated?: (popupWindo
     const bounds = placePopup(saved, await workAreas(), windowRect(win));
     const created = await chrome.windows.create({ type: "popup", url: panelUrl(), focused: true, ...bounds });
     if (created?.id === undefined) throw new Error("팝업 창을 만들지 못했습니다.");
-    // 만드는 사이 묶을 창이 닫혔으면 등록하지 않고 만든 창을 닫는다.
+    const popupId = created.id;
+    // 만든 즉시(다른 await 전에) 등록한다 — 그 뒤 팝업이 닫히면 onRemoved가 지운다. 등록 전에 이미 닫혔으면(closedWindows) 등록하지 않는다.
+    if (closedWindows.has(popupId)) throw new Error("팝업 창이 닫혔습니다.");
+    const binding: PopupBinding = { popupWindowId: popupId, browserWindowId };
+    bindings = [...bindings.filter((b) => b.popupWindowId !== popupId), binding];
+    // 만드는 사이 묶을 창이 닫혔으면 만든 창을 닫는다(등록은 onRemoved가 지운다).
     const stillThere = !closedWindows.has(browserWindowId) && (await chrome.windows.get(browserWindowId).then(() => true, () => false));
-    if (!stillThere || closedWindows.has(browserWindowId)) {
-      await chrome.windows.remove(created.id).catch(() => {});
-      throw new Error("브라우저 창이 닫혔습니다.");
+    const popupThere = !closedWindows.has(popupId) && (await chrome.windows.get(popupId).then(() => true, () => false));
+    if (!stillThere || !popupThere || closedWindows.has(browserWindowId) || closedWindows.has(popupId)) {
+      dropBinding(popupId);
+      await chrome.windows.remove(popupId).catch(() => {});
+      await save();
+      throw new Error(stillThere ? "팝업 창이 닫혔습니다." : "브라우저 창이 닫혔습니다.");
     }
     try {
-      onCreated?.(created.id);
+      onCreated?.(popupId);
     } catch (err) {
       console.warn("[uiWindows onCreated]", err);
     }
-    const binding: PopupBinding = { popupWindowId: created.id, browserWindowId };
-    bindings = [...bindings.filter((b) => b.popupWindowId !== created.id), binding];
     await save();
-    debugLog("ui:popup_open", `창 ${created.id} → 브라우저 창 ${browserWindowId}`);
+    debugLog("ui:popup_open", `창 ${popupId} → 브라우저 창 ${browserWindowId}`);
     emit({ kind: "opened", binding });
-    return { popupWindowId: created.id, created: true };
+    return { popupWindowId: popupId, created: true };
   })();
   opening.set(browserWindowId, job);
   job.finally(() => opening.delete(browserWindowId)).catch(() => {});
   return job;
+}
+
+function dropBinding(popupWindowId: number): void {
+  bindings = bindings.filter((b) => b.popupWindowId !== popupWindowId);
 }
 
 // 포커스 검사용(#349 불변식): 마지막으로 포커스를 받은 Chrome 창. 그 창이 등록한 팝업이면(묶음이 살아 있을 때만) 묶인 브라우저 창으로

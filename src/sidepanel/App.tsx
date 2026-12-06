@@ -73,11 +73,11 @@ export function App() {
           </div>
         )}
         <main className="app-main">
-          {surfaceMode === "moving" || surfaceMode === "inactive" ? (
-            <SurfaceNotice mode={surfaceMode} reason={inactiveReason} />
-          ) : (
+          {(surfaceMode === "moving" || surfaceMode === "inactive") && <SurfaceNotice mode={surfaceMode} reason={inactiveReason} />}
+          {/* 옮기는 중·쉬는 동안에도 대화 화면은 내려 두지 않고 숨긴다 — 다시 올리면 카드가 처음처럼 초안을 다시 물을 수 있다(#349). */}
+          <div className="chat-view-holder" hidden={surfaceMode === "moving" || surfaceMode === "inactive"}>
             <ChatView session={session} onOpenSettings={() => openSettings("model")} />
-          )}
+          </div>
         </main>
         <DebugDrawer open={debugOpen} onClose={() => setDebugOpen(false)} />
         <HistoryPickSheet open={historyOpen && settings.rememberPages && surfaceMode === "normal"} onClose={() => setHistoryOpen(false)} />
