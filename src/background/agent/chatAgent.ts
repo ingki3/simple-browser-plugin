@@ -361,8 +361,6 @@ export class ChatAgent {
   // 지금 턴 탭(또는 따라가는 팝업)이 그 탭인지(#349 — 탭이 다른 창으로 옮겨졌을 때 이 대화가 쓰던 탭인지).
   involvesTab(tabId: number): boolean {
     const t = this.turnTab;
-    // 앞 턴에서 시작해 아직 도는 번역(세션이 살아 있음)의 탭도 이 대화가 쓰는 탭이다(옮겨지면 멈춘다). 실패·끝난 번역의 탭은 아니다.
-    if (this.translationSessions.has(tabId)) return true;
     return "tabId" in t && (t.tabId === tabId || !!t.popups?.some((p) => p.tabId === tabId));
   }
 
@@ -386,12 +384,17 @@ export class ChatAgent {
     if ("tabId" in this.turnTab) this.turnTab.boundWindowId = windowId;
   }
 
-  // 탭이 새 문서로 넘어감(#349): 그 탭의 번역은 끝났다(새 문서에는 번역 관찰이 없다). 다른 탭과 같이 쓰던 세션이 아니면 세션도 끝낸다.
-  forgetTranslationTab(tabId: number): void {
+  // 번역 중인 탭이 다른 창으로 옮겨짐(#349): 그 탭의 번역만 멈춘다(동적 재번역이 옮긴 창에서 페이지 글자를 보내지 않게). 다른 탭과
+  // 같이 쓰던 세션이 아니면 세션도 끝낸다. 진행 중인 턴은 그 탭을 쓰지 않으면 그대로 둔다.
+  stopTranslationFor(tabId: number): void {
     const id = this.translationSessions.get(tabId);
+    if (!this.translatedTabs.has(tabId) && id === undefined) return;
+    this.translatedTabs.delete(tabId);
+    chrome.tabs.sendMessage(tabId, { kind: "translate_stop" }).catch(() => {});
     if (id === undefined) return;
     this.translationSessions.delete(tabId);
     if (![...this.translationSessions.values()].includes(id)) endTranslationSession(id);
+    debugLog("translate:stop", `tab ${tabId} · 다른 창으로 옮겨짐`);
   }
 
   // 옮기기를 되돌릴 때(#349): 패널 대화로 돌아오니 창 제한을 푼다(패널 요청은 지금처럼 창에 묶지 않는다).

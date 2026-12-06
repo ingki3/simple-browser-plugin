@@ -283,6 +283,11 @@ async function openPopupFromAction(windowId: number): Promise<void> {
       panel = p?.agent() ? p : undefined;
     }
     panel ??= findPanel();
+    // 살아 있는 패널이 끝내 다시 연결하지 않았다 — 빈 팝업을 열면 그 패널이 보관한 대화를 잇지 못하니 열지 않는다(다시 누르면 된다).
+    if (!panel) {
+      debugLog("ui:popup_open_skipped", "패널이 다시 연결하는 중 — 대화를 보존하려고 팝업을 열지 않음", "warn");
+      return;
+    }
   }
   if (panel) {
     try {
@@ -353,11 +358,15 @@ chrome.windows.onRemoved.addListener((windowId) => {
 
 // 작업 탭이 다른 창으로 옮겨짐(#349): 팝업 창의 대화(옮기는 중 포함)가 묶인 창에서 그 탭을 쓰던 중이면 멈춘다.
 // 묶인 창의 탭뿐 아니라 따라가던 팝업 창(별도 창)의 탭·번역 중인 탭이 옮겨져도 멈춘다 — 이 대화가 쓰는 탭이 창을 떠난 것이다.
+// 번역 중인 탭만 옮겨졌으면 그 탭의 번역만 멈춘다(다른 탭의 작업은 그대로).
 chrome.tabs.onDetached.addListener((tabId) => {
   for (const l of panelLinks) {
-    if (l.surface()?.kind === "popup" && l.agent()?.involvesTab(tabId)) l.breakBinding(TAB_MOVED.title, TAB_MOVED.message);
+    if (l.surface()?.kind !== "popup") continue;
+    l.agent()?.stopTranslationFor(tabId);
+    if (l.agent()?.involvesTab(tabId)) l.breakBinding(TAB_MOVED.title, TAB_MOVED.message);
   }
   for (const h of handoffs.values()) {
+    h.agent?.stopTranslationFor(tabId);
     if (h.agent?.involvesTab(tabId)) h.agent.breakBinding(TAB_MOVED.title, TAB_MOVED.message);
   }
 });
@@ -374,13 +383,6 @@ chrome.tabs.onAttached.addListener((tabId) => {
       }
     }
   }
-});
-
-// 번역한 탭이 새 문서로 넘어가면(새로고침·이동) 그 탭은 더 이상 이 대화의 번역 탭이 아니다(#349 — 탭 이동 판정에서 뺀다).
-chrome.webNavigation.onCommitted.addListener((d) => {
-  if (d.frameId !== 0) return;
-  for (const l of panelLinks) l.agent()?.forgetTranslationTab(d.tabId);
-  for (const h of handoffs.values()) h.agent?.forgetTranslationTab(d.tabId);
 });
 
 // 옮기는 중인 대화 객체에도 설정 변경을 알린다(연결의 감시에서 빠져 있으므로).
@@ -484,6 +486,8 @@ chrome.runtime.onConnect.addListener((port) => {
   const helloSeen = new Promise<void>((r) => (resolveHello = r));
   // 마지막으로 알린 화면 상태(같으면 다시 보내지 않는다).
   let lastNotified = "";
+  // 화면 판정(소유·인계 받기 포함)이 끝났는지. 끝나기 전에는 화면 상태를 알리지 않는다(#349 — 인계 받을 팝업이 잠깐 "다른 화면"을 받지 않게).
+  let surfaceSettled = false;
   registerDebugSink(port);
   registerRepeatSink(port);
   panelConnectSeq += 1;
@@ -565,6 +569,7 @@ chrome.runtime.onConnect.addListener((port) => {
     debugLog("ui:surface", `${surface.kind}${surface.kind === "popup" ? ` 창 ${surface.popupWindowId} → ${surface.browserWindowId ?? "없음"}` : ` 창 ${surface.windowId ?? "모름"}`}`);
     // 옮겨 받을 대화가 있으면 먼저 넘긴 뒤(handoff_snapshot) 화면 상태를 알린다 — 팝업은 화면 상태를 받을 때까지 동작을 보내지 않는다.
     if (surface.kind === "popup") tryClaim(surface.popupWindowId);
+    surfaceSettled = true;
     link.notifySurface();
   };
   // link를 만든 뒤에 시작한다(아래).
@@ -851,7 +856,7 @@ chrome.runtime.onConnect.addListener((port) => {
     active: () => isActive(),
     notifySurface: () => {
       // 옮기는 중에는 알리지 않는다(패널은 옮기는 중 화면을 보인다 — 끝나거나 되돌아오면 알린다).
-      if (link.moving) return;
+      if (link.moving || !surfaceSettled) return;
       const m = surfaceStateMsg();
       if (!m) return;
       const key = JSON.stringify(m);

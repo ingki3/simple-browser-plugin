@@ -98,8 +98,9 @@ export function useChatSession() {
           pendingSurface = null;
           updateSurface(msg.role, msg.browserWindowId);
           if (msg.active) {
-            // 다른 화면이 맡던 사이 이 화면의 대화는 끝났다 — 다시 맡으면 새 대화로 시작한다.
-            if (s.surfaceMode === "inactive") {
+            // 다른 화면(팝업)이 맡던 사이 이 패널의 대화는 끝났다 — 다시 맡으면 새 대화로 시작한다. 팝업 창 자신은 비우지 않는다
+            // (옮겨 받은 대화를 지우지 않게).
+            if (s.surfaceMode === "inactive" && surfaceInfo().kind !== "popup") {
               lastRunId.current = "";
               s.reset();
               pushPanelDebug("surface:active", "다시 맡음 · 새 대화");
