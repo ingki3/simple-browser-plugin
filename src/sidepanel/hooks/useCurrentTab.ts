@@ -27,8 +27,8 @@ export function useCurrentTab(): { tab: CurrentTab | null; loadSeq: number } {
     const refresh = async () => {
       const mine = ++seq.current;
       try {
-        // 팝업 창이면 묶인 브라우저 창, 아니면 이 패널의 창(#349).
-        if (windowId.current === null) windowId.current = surfaceInfo().browserWindowId ?? (await chrome.windows.getCurrent()).id ?? null;
+        // 팝업 창이면 묶인 브라우저 창, 아니면 이 패널의 창(#349 — 탭 패널을 다른 창으로 옮기면 백그라운드가 알려 준 새 창).
+        windowId.current = surfaceInfo().browserWindowId ?? windowId.current ?? (await chrome.windows.getCurrent()).id ?? null;
         const wid = windowId.current;
         if (wid === null) throw new Error("no window");
         const res = (await chrome.runtime.sendMessage({ kind: "current_tab_info", windowId: wid })) as

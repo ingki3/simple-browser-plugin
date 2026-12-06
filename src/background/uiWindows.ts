@@ -122,7 +122,7 @@ export async function pendingPopupOpens(): Promise<void> {
 // 브라우저 창 W에 묶인 팝업 창을 연다. 이미 있으면 그 창에 포커스만 준다(created false).
 // W는 일반 창이고 시크릿이 아니어야 한다(시크릿 창은 지원하지 않는다).
 // onCreated: 창을 만든 직후, 등록·알림 전에 부른다(옮기기 기록에 창 id를 먼저 두려고). 동시에 들어온 다른 요청의 onCreated는 부르지 않는다.
-export function openPopupWindow(browserWindowId: number, onCreated?: (popupWindowId: number) => void): Promise<{ popupWindowId: number; created: boolean }> {
+export function openPopupWindow(browserWindowId: number, onCreated?: (popupWindowId: number) => boolean): Promise<{ popupWindowId: number; created: boolean }> {
   const inflight = opening.get(browserWindowId);
   // 이미 여는 중이면 그 결과를 함께 쓴다(이 요청이 만든 창은 아니므로 created false로 돌려준다).
   if (inflight) return inflight.then((r) => ({ popupWindowId: r.popupWindowId, created: false }));
@@ -163,10 +163,19 @@ export function openPopupWindow(browserWindowId: number, onCreated?: (popupWindo
       await save();
       throw new Error(stillThere ? "팝업 창이 닫혔습니다." : "브라우저 창이 닫혔습니다.");
     }
+    let accepted = true;
     try {
-      onCreated?.(popupId);
+      accepted = onCreated ? onCreated(popupId) : true;
     } catch (err) {
       console.warn("[uiWindows onCreated]", err);
+      accepted = false;
+    }
+    if (!accepted) {
+      // 요청한 쪽이 이미 그만둠 — 등록·알림 없이 만든 창을 닫는다.
+      dropBinding(popupId);
+      await chrome.windows.remove(popupId).catch(() => {});
+      await save();
+      throw new Error("팝업 창 열기를 그만두었습니다.");
     }
     await save();
     debugLog("ui:popup_open", `창 ${popupId} → 브라우저 창 ${browserWindowId}`);

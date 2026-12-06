@@ -15,6 +15,13 @@ export function surfaceInfo(): SurfaceInfo {
   return info;
 }
 
+// 백그라운드가 알려 준 이 화면의 브라우저 창(#349 — 탭으로 연 패널의 탭을 다른 창으로 옮기면 다시 연결하며 바뀐다). 팝업 창은 묶인 창이
+// 바뀌지 않으므로 사이드 패널·탭만 고친다.
+export function updateBrowserWindow(windowId: number | null): void {
+  if (info.kind === "popup" || windowId === null) return;
+  info = { ...info, selfWindowId: windowId, browserWindowId: windowId };
+}
+
 export async function resolveSurfaceInfo(): Promise<SurfaceInfo> {
   let win: chrome.windows.Window | null = null;
   try {

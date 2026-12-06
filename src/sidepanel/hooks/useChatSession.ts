@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef } from "react";
 import { PROVIDER_LINKS } from "@/lib/providerLinks";
 import { PORT_NAME, type BgToPanel, type PanelToBg, type ToolName } from "@/lib/messages";
 import { useChatStore, type ChatSnapshot } from "../state/chatStore";
-import { surfaceInfo } from "../surface";
+import { surfaceInfo, updateBrowserWindow } from "../surface";
 import { acceptResume, disconnectDetail, heartbeatLate, LostNotice, resumeNeeded, type DropSnapshot } from "@/lib/panelLink";
 
 const HEARTBEAT_MS = 20_000;
@@ -90,6 +90,7 @@ export function useChatSession() {
         case "surface_state": {
           // 화면 상태(#349). 옮기는 중이면 옮기기 답(move_done·move_failed)이 정한다.
           if (s.surfaceMode === "moving") return;
+          updateBrowserWindow(msg.browserWindowId);
           if (msg.active) {
             // 다른 화면이 맡던 사이 이 화면의 대화는 끝났다 — 다시 맡으면 새 대화로 시작한다.
             if (s.surfaceMode === "inactive") {

@@ -684,9 +684,10 @@ chrome.runtime.onConnect.addListener((port) => {
         void (moved ? moved.turnInWindow(W) : Promise.resolve(true)).then((ok) => {
           if (!handoffs.has(h.id)) return;
           if (!ok) {
-            failHandoff(h, "이 대화가 다른 브라우저 창의 탭에서 작업하고 있어 이 창의 팝업 창으로 옮기지 않았습니다.");
+            failHandoff(h, "이 대화가 다른 브라우저 창의 탭에서 작업하고 있거나 요청을 막 시작하는 중이라 팝업 창으로 옮기지 않았습니다. 잠시 뒤 다시 눌러 주세요.");
             return;
           }
+          moved?.bindTurnTo(W);
           post({ kind: "move_ready", conversationId });
         });
         return;
@@ -706,10 +707,12 @@ chrome.runtime.onConnect.addListener((port) => {
     h.snapshot = snap;
     h.state = "opening";
     // 창을 만든 순간(등록·알림 전에) 인계 기록에 창 id를 둔다 — 새 문서의 첫 연결이 등록 알림보다 먼저 와도 받을 수 있게.
-    const onCreated = (popupWindowId: number) => {
-      if (!handoffs.has(h.id)) return;
+    // 그 사이 끝난 옮기기(기한·실패 — 대화는 이미 옛 패널에 되돌림)면 false로 등록을 거절한다(늦게 뜬 창이 옛 패널을 쉬게 하지 않게).
+    const onCreated = (popupWindowId: number): boolean => {
+      if (!handoffs.has(h.id)) return false;
       h.popupWindowId = popupWindowId;
       h.state = "await_claim";
+      return true;
     };
     openPopupWindow(h.browserWindowId, onCreated)
       .then(({ popupWindowId, created }) => {

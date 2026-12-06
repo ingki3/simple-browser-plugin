@@ -240,6 +240,8 @@ export class ChatAgent {
   private candidatesLoggedTurn = -1;
   private forceNewConversation = false;
   private turnTab: TurnTab = { error: "활성 탭을 찾을 수 없습니다." };
+  // this.turnTab을 정한 턴(#349 — 진행 중인 턴의 탭이 아직 정해지지 않았으면 옮기지 않는다).
+  private turnTabFor = -1;
   // 이 대화에서 translate_page를 실행한 탭. 중단·새 대화·패널 종료 시 번역을 멈춘다.
   private translatedTabs = new Set<number>();
   // 실제 입력 클릭(0.2.0)의 디버거 상태. 턴이 끝나면 떼고, 새 대화면 새로 만든다(디버깅 취소 선택도 그때 풀린다).
@@ -366,7 +368,14 @@ export class ChatAgent {
       if (tab && !allowed.has(tab.windowId)) return false;
     }
     if (this.idle()) return true;
+    // 진행 중인 턴이 아직 탭을 정하는 중이면(앞 턴의 탭이 남아 있음) 판단할 수 없으니 옮기지 않는다.
+    if (this.turnTabFor !== this.currentTurn) return false;
     return this.tabsInWindow(t, windowId);
+  }
+
+  // 옮기기를 확인한 뒤(#349): 진행 중인 턴의 턴 탭에 새 화면이 묶인 창을 적는다(그 뒤 도구는 보내기 직전마다 이 창을 본다).
+  bindTurnTo(windowId: number): void {
+    if ("tabId" in this.turnTab) this.turnTab.boundWindowId = windowId;
   }
 
   // 묶음이 깨짐(#349 — 묶인 창 닫힘·작업 탭이 다른 창으로 옮겨짐·옮기다 넘침): 진행 중인 것을 멈추고 턴 탭·따라가기 상태를 버린다
@@ -408,6 +417,8 @@ export class ChatAgent {
   }
 
   abort(): void {
+    // 팝업 창의 요청(#349): 이미 실행 중인 도구(페이지 로딩을 기다리는 입력 등)가 멈춘 뒤에 보내지 않게 그 턴 탭에 깨짐을 적는다.
+    if ("tabId" in this.turnTab && this.turnTab.boundWindowId !== undefined) this.turnTab.broken = BINDING_BROKEN_ERROR;
     this.stoppedKakao = null;
     this.currentTurn += 1;
     this.cancelInFlight();
@@ -854,6 +865,7 @@ export class ChatAgent {
     const turnTab = opts.tabId !== undefined ? await turnTabOf(opts.tabId) : await captureTurnTab(opts.windowId);
     if (quietStale()) return;
     this.turnTab = turnTab;
+    this.turnTabFor = turn;
     clearOfferedHints(turnTab);
     // 기록에 넣을 때 쓰는 가림 목록을 미리 읽어 둔다(서비스 워커가 다시 시작된 뒤 첫 결과도 가리게). 읽지 못하면 이 요청을
     // 보내지 않는다(가릴 값을 모른 채 페이지 글자를 보내지 않게).

@@ -74,7 +74,7 @@ export type ChatMessage =
       // 방문 기록 추천(#175)으로 만든 카드: 추천이 초안이라 이 값으로 채우고 초안을 다시 묻지 않는다.
       initialDraft?: LinkDraft;
       // 카드의 지금 상태(#349 — 팝업 창으로 옮길 때 함께 가서 같은 상태로 다시 보인다. 옮겨 받은 카드는 초안을 자동으로 다시 묻지 않는다).
-      carry?: { open: boolean; draft: LinkDraft; saved: boolean };
+      carry?: { open: boolean; draft: LinkDraft; saved: boolean; drafted: boolean };
       initialSaved?: boolean;
       // 옮겨 받은 카드의 고친 값(#349). 상태의 시작값으로만 쓴다.
       carriedDraft?: LinkDraft;
@@ -104,7 +104,7 @@ interface ChatState {
   snapshot: () => ChatSnapshot;
   hydrate: (snap: ChatSnapshot) => void;
   setChoicePicked: (callId: string, ids: string[]) => void;
-  setOfferCarry: (id: string, carry: { open: boolean; draft: LinkDraft; saved: boolean }) => void;
+  setOfferCarry: (id: string, carry: { open: boolean; draft: LinkDraft; saved: boolean; drafted: boolean }) => void;
   conversationId: string;
   messages: ChatMessage[];
   streaming: boolean;
@@ -161,7 +161,7 @@ let msgCounter = 0;
 const DOC_PREFIX = crypto.randomUUID().slice(0, 8);
 const mid = () => `m${DOC_PREFIX}-${++msgCounter}`;
 // 저장 카드의 지금 상태(#349, 메시지 id → 펼침·고친 초안·저장함). 옮길 때만 읽는다.
-const offerCarry = new Map<string, { open: boolean; draft: LinkDraft; saved: boolean }>();
+const offerCarry = new Map<string, { open: boolean; draft: LinkDraft; saved: boolean; drafted: boolean }>();
 
 export const useChatStore = create<ChatState>((set, get) => ({
   surfaceMode: "normal",
@@ -179,12 +179,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
     set((s) => ({
       ...s,
       conversationId: snap.conversationId,
-      // 저장 카드는 앞 화면의 상태(펼침·고친 초안·저장함)로 다시 보이고, 초안을 자동으로 다시 묻지 않는다(다른 제공자로 다시 보내지 않게).
+      // 저장 카드는 앞 화면의 상태(펼침·고친 초안·저장함)로 다시 보이고, 앞 화면에서 이미 초안을 물었으면 자동으로 다시 묻지 않는다
+      // (다른 제공자로 다시 보내지 않게). 한 번도 묻지 않은 카드는 처음 펼칠 때 원래대로 묻는다.
       messages: (Array.isArray(snap.messages) ? snap.messages : []).map((m) =>
         m.type === "page_offer"
           ? {
               ...m,
-              autoDraft: false,
+              autoDraft: m.carry?.drafted ? false : m.autoDraft,
               startOpen: m.carry ? m.carry.open : m.startOpen,
               ...(m.carry ? { carriedDraft: m.carry.draft, initialSaved: m.carry.saved } : {}),
             }

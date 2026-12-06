@@ -120,9 +120,10 @@ export function PageOfferCard({ id, offer, startOpen, autoDraft = true, initialD
       open,
       draft: { name, purpose, choices, hints, optional: [...optional], overflow },
       saved: state === "saved",
+      drafted: autoTried.current || drafting || draftSeq.current > 0,
     });
     // choices는 modes·slots에서 만든다.
-  }, [id, open, name, purpose, modes, slots, hints, optional, overflow, state]);
+  }, [id, open, name, purpose, modes, slots, hints, optional, overflow, state, drafting]);
   // 닫아도 진행 중인 초안은 버리지 않는다(다시 열면 반영돼 있다).
   const close = () => setOpen(false);
   useEffect(() => {
