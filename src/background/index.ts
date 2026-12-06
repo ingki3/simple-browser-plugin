@@ -112,7 +112,7 @@ const WORKER_RUN = { id: crypto.randomUUID().slice(0, 8), startedAt: Date.now() 
 let panelConnectSeq = 0;
 // 끊길 때 쉬고 있던 대화(같은 워커 안에서 60초, #243). 같은 패널이 다시 붙어 resume_conversation을 보내면 한 번 꺼내 이어 쓴다.
 // 메모리에만 두고 저장하지 않는다. 만료·밀려나면 abort로 정리한다. key: 보관할 때의 화면(#349 — 같은 화면의 연결에서만 다시 잇는다).
-const parked = new ParkedConversations<{ agent: ChatAgent; key: string }>((v) => v.agent.abort());
+const parked = new ParkedConversations<{ agent: ChatAgent; key: string; documentId?: string }>((v) => v.agent.abort());
 // 백그라운드가 본 마지막 패널 끊김(다음 연결 때 port:prev_disconnect로 남긴다).
 let lastPanelClose: PanelClose | null = null;
 
@@ -268,8 +268,12 @@ async function openPopupFromAction(windowId: number): Promise<void> {
   let panel: PanelLink | undefined = findPanel();
   // 그 창의 패널 문서가 살아 있는데 연결만 다시 하는 중이면(#243 — 쉬던 대화를 보관함에 둠) 잠깐(최대 3초) 기다렸다가 그 패널을 거쳐
   // 옮긴다. 패널을 닫았으면(문서 없음) 기다리지 않고 바로 연다.
-  const parkedHere = parked.some((v) => v.key === `sidepanel:${windowId}` || v.key === `tab:${windowId}`);
-  if (!panel && parkedHere && (await panelDocumentAlive(windowId))) {
+  const parkedDocs: string[] = [];
+  parked.some((v) => {
+    if ((v.key === `sidepanel:${windowId}` || v.key === `tab:${windowId}`) && v.documentId) parkedDocs.push(v.documentId);
+    return false;
+  });
+  if (!panel && parkedDocs.length && (await panelDocumentAlive(parkedDocs))) {
     const until = Date.now() + 3_000;
     while (!panel && Date.now() < until) {
       await new Promise((r) => setTimeout(r, 100));
@@ -293,13 +297,12 @@ async function openPopupFromAction(windowId: number): Promise<void> {
   await openPopupWindow(windowId);
 }
 
-// 그 창에 패널 문서(사이드 패널, 또는 일반 탭으로 연 패널)가 아직 있는지(브라우저가 알려 준 문서 목록). 모르면 false.
-async function panelDocumentAlive(windowId: number): Promise<boolean> {
-  const getContexts = (chrome.runtime as unknown as { getContexts?: (f: { contextTypes?: string[]; windowIds?: number[] }) => Promise<Array<{ documentUrl?: string }>> }).getContexts;
+// 보관할 때 적어 둔 패널 문서가 아직 살아 있는지(브라우저가 알려 준 문서 목록 — 사이드 패널은 창 id가 -1일 수 있어 문서 id로 찾는다).
+async function panelDocumentAlive(documentIds: string[]): Promise<boolean> {
+  const getContexts = (chrome.runtime as unknown as { getContexts?: (f: { documentIds?: string[] }) => Promise<Array<{ documentUrl?: string }>> }).getContexts;
   if (!getContexts) return false;
   try {
-    // 문서 종류 값은 Chrome 버전마다 달라(사이드 패널 종류는 늦게 생김) 창과 주소로만 고른다.
-    const ctx = await getContexts({ windowIds: [windowId] });
+    const ctx = await getContexts({ documentIds });
     return ctx.some((c) => isPanelUrl(c.documentUrl, panelUrl()));
   } catch {
     return false;
@@ -371,6 +374,13 @@ chrome.tabs.onAttached.addListener((tabId) => {
       }
     }
   }
+});
+
+// 번역한 탭이 새 문서로 넘어가면(새로고침·이동) 그 탭은 더 이상 이 대화의 번역 탭이 아니다(#349 — 탭 이동 판정에서 뺀다).
+chrome.webNavigation.onCommitted.addListener((d) => {
+  if (d.frameId !== 0) return;
+  for (const l of panelLinks) l.agent()?.forgetTranslationTab(d.tabId);
+  for (const h of handoffs.values()) h.agent?.forgetTranslationTab(d.tabId);
 });
 
 // 옮기는 중인 대화 객체에도 설정 변경을 알린다(연결의 감시에서 빠져 있으므로).
@@ -544,6 +554,13 @@ chrome.runtime.onConnect.addListener((port) => {
       popupBindings(),
       windowHint,
     );
+    // 이 창으로 대화를 옮기는 중이고 아직 창을 여는 중이면(인계 기록에 이 창 id가 들어가기 전) 끝날 때까지 기다린다 — 받기 전에 대화를
+    // 맡았다고 알리면 새 요청이 옮겨 올 대화를 밀어낸다.
+    if (surface.kind === "popup" && surface.browserWindowId !== null) {
+      const bw = surface.browserWindowId;
+      if ([...handoffs.values()].some((h) => h.browserWindowId === bw && h.state !== "await_claim")) await pendingPopupOpens();
+      if (disconnected) return;
+    }
     if (surface.kind === "popup" && surface.browserWindowId !== null && !popupOwners.has(surface.popupWindowId)) popupOwners.set(surface.popupWindowId, link);
     debugLog("ui:surface", `${surface.kind}${surface.kind === "popup" ? ` 창 ${surface.popupWindowId} → ${surface.browserWindowId ?? "없음"}` : ` 창 ${surface.windowId ?? "모름"}`}`);
     // 옮겨 받을 대화가 있으면 먼저 넘긴 뒤(handoff_snapshot) 화면 상태를 알린다 — 팝업은 화면 상태를 받을 때까지 동작을 보내지 않는다.
@@ -618,7 +635,7 @@ chrome.runtime.onConnect.addListener((port) => {
         preparing += 1;
         continueRepeatTask(taskId, {
           cancelled: () => seq !== actionSeq || disconnected || !isActive(),
-          // 팝업 창이면 작업 탭을 묶인 브라우저 창에 연다(#349).
+          // 팝업 창이면 작업 탭을 묶인 브라우저 창에 열고, 준비가 끝날 때 그 창에 있는지 다시 본다(#349).
           ...(boundWindow !== undefined ? { windowId: boundWindow } : {}),
           handOver: (text, tabId, site) => {
             // 패널에 알리지 못하면 던진다(탭을 닫고 되돌림).
@@ -894,7 +911,7 @@ chrome.runtime.onConnect.addListener((port) => {
       let kept = false;
       if (agent && !busy && activeConversationId && surface) {
         agent.suspendForReconnect();
-        parked.put(activeConversationId, { agent, key: surfaceKey(surface) }, now);
+        parked.put(activeConversationId, { agent, key: surfaceKey(surface), documentId: (sender as { documentId?: string }).documentId }, now);
         kept = true;
         setTimeout(() => parked.expire(Date.now()), PARK_TTL_MS + 1_000);
       } else agent?.abort();

@@ -386,6 +386,14 @@ export class ChatAgent {
     if ("tabId" in this.turnTab) this.turnTab.boundWindowId = windowId;
   }
 
+  // 탭이 새 문서로 넘어감(#349): 그 탭의 번역은 끝났다(새 문서에는 번역 관찰이 없다). 다른 탭과 같이 쓰던 세션이 아니면 세션도 끝낸다.
+  forgetTranslationTab(tabId: number): void {
+    const id = this.translationSessions.get(tabId);
+    if (id === undefined) return;
+    this.translationSessions.delete(tabId);
+    if (![...this.translationSessions.values()].includes(id)) endTranslationSession(id);
+  }
+
   // 옮기기를 되돌릴 때(#349): 패널 대화로 돌아오니 창 제한을 푼다(패널 요청은 지금처럼 창에 묶지 않는다).
   unbindTurn(): void {
     if ("tabId" in this.turnTab) delete this.turnTab.boundWindowId;

@@ -198,7 +198,6 @@ export interface SurfaceSnapshot {
 
 export const SNAPSHOT_MAX_BYTES = 8 * 1024 * 1024;
 export const SNAPSHOT_MAX_MESSAGES = 5000;
-export const SNAPSHOT_MAX_COMPOSER = 20_000;
 
 // 모양과 크기 확인. 맞으면 필요한 필드만 담은 새 객체, 아니면 null.
 export function validSnapshot(raw: unknown, conversationId: string): SurfaceSnapshot | null {
@@ -215,7 +214,8 @@ export function validSnapshot(raw: unknown, conversationId: string): SurfaceSnap
     streaming: r.streaming === true,
     statusText: typeof r.statusText === "string" ? r.statusText.slice(0, 500) : null,
     hopProgress,
-    composer: typeof r.composer === "string" ? r.composer.slice(0, SNAPSHOT_MAX_COMPOSER) : "",
+    // 입력창 글은 자르지 않는다(넘치면 아래 전체 크기 확인에서 옮기기를 거절해 원래 패널에 남긴다).
+    composer: typeof r.composer === "string" ? r.composer : "",
   };
   let size: number;
   try {

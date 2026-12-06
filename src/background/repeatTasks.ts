@@ -824,6 +824,7 @@ export async function continueRepeatTask(
     throw new Error(error ?? "반복 작업을 찾지 못했습니다.");
   }
   let windowId: number | undefined;
+  let openedTabId: number | undefined;
   return runContinue({
     cancelled: opts.cancelled,
     // 등록한 주소로 새 탭을 연다(확인용 탭은 확인이 끝날 때 닫았다). 지금 활성 탭으로 대신하지 않는다.
@@ -831,12 +832,18 @@ export async function continueRepeatTask(
       const created = await chrome.tabs.create({ url: claimed.url, active: true, ...(opts.windowId !== undefined ? { windowId: opts.windowId } : {}) });
       if (created.id === undefined) throw new Error("작업 탭을 열지 못했습니다.");
       windowId = created.windowId;
+      openedTabId = created.id;
       return created.id;
     },
     closeTab: (tabId) => chrome.tabs.remove(tabId),
     // 탭을 준비하는 사이 작업을 지웠거나 상태가 바뀌었으면 시작하지 않는다.
     verify: async () => {
       await announce();
+      // 팝업 창의 이어서 진행(#349): 준비하는 사이 작업 탭이 묶인 창을 떠났으면 시작하지 않는다(탭을 닫고 '조건 맞음'으로 되돌린다).
+      if (opts.windowId !== undefined && openedTabId !== undefined) {
+        const t = await chrome.tabs.get(openedTabId).catch(() => null);
+        if (!t || t.windowId !== opts.windowId) throw new Error("작업 탭이 팝업 창이 묶인 브라우저 창을 떠났습니다. 다시 눌러 주세요.");
+      }
       const still = (await load()).find((t) => t.id === id);
       if (!still || still.status !== "started" || still.revision !== claimed.revision) throw new Error("그 사이 작업이 지워졌거나 바뀌었습니다.");
     },
