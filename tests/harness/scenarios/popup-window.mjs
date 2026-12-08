@@ -372,23 +372,25 @@ export default [
     },
   },
   {
-    name: "같은 창의 두 패널이 겹쳐 옮기려 하면 하나만 옮기고, 다른 패널은 거절된 뒤 쉬는 화면이 된다",
+    name: "창 하나에 화면 하나: 같은 창의 둘째 패널은 대화를 맡지 않고(다른 화면에서 사용 중) 요청·옮기기를 거절하며, 첫 패널만 옮긴다",
     pages: { "/w1": W1_PAGE },
     async run(h) {
       await setup(h);
       const other = await h.ctx.newPage();
       try {
         await other.goto(`chrome-extension://${h.extId}/src/sidepanel/index.html`);
-        await other.locator("textarea.composer-input").waitFor({ timeout: 5000 });
+        await other.locator(".surface-notice").waitFor({ timeout: 5000 });
+        expect((await other.locator(".surface-notice").innerText()).includes("다른 화면에서 사용 중"), "둘째 패널은 다른 화면에서 사용 중");
+        const mark = h.logs.length;
+        await other.evaluate(() => globalThis.__sbpPanel.post({ kind: "user_msg", text: "둘째 요청", conversationId: "x" }));
+        await other.evaluate(() => globalThis.__sbpPanel.post({ kind: "move_begin", conversationId: "겹침" }));
+        await waitUntil(() => h.logs.slice(mark).filter((l) => l.includes("ui:refused")).length >= 2, { label: "둘째 패널의 요청·옮기기 거절" });
+        expect((await h.sw.evaluate(() => globalThis.__sbpPorts.handoffCount())) === 0, "옮기기 기록 없음");
         await h.tab.goto(`${h.base}/w1`);
         await h.tab.bringToFront();
-        const { popup } = await waitPopupPage(h, async () => {
-          await h.panel.click("button.open-window-btn");
-          await other.evaluate(() => globalThis.__sbpPanel.post({ kind: "move_begin", conversationId: "겹침" }));
-        });
+        const { popup } = await moveToPopup(h);
         void popup;
         expect((await bindings(h)).length === 1, "팝업은 하나");
-        await waitUntil(async () => (await other.locator(".surface-notice").count()) === 1, { label: "다른 패널은 쉬는 화면" });
         const s = await surfaces(h);
         expect(s.filter((x) => x.moving).length === 0 && (await h.sw.evaluate(() => globalThis.__sbpPorts.handoffCount())) === 0, `옮기는 중 남은 것 없음(${JSON.stringify(s)})`);
       } finally {

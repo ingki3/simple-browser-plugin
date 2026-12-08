@@ -176,7 +176,11 @@ async function assertTabPopupVisible(top: FollowedPopup, tab: chrome.tabs.Tab): 
 // 다시 확인하고 그 문서 id를 돌려준다(보낼 메시지를 그 문서에 고정). 탭 팝업이 아니면 null(고정 없음).
 export async function recheckTabPopup(turnTab: TurnTab, tabId: number): Promise<string | null> {
   if ("error" in turnTab) return null;
-  await assertBinding(turnTab, tabId);
+  // 보내기·재시도 직전마다 같은 대상 확인(#349 — 기다리는 사이 확장 페이지로 바뀌었거나 묶음이 깨졌으면 보내지 않는다).
+  await checkTargetTab(turnTab, tabId).catch((err: unknown) => {
+    if (err instanceof Error && /No tab with id/i.test(err.message)) return null;
+    throw err;
+  });
   const top = turnTab.popups?.[turnTab.popups.length - 1];
   if (!top || top.kind !== "tab" || top.tabId !== tabId) return null;
   let tab: chrome.tabs.Tab;
@@ -201,6 +205,9 @@ export async function checkTargetTab(turnTab: TurnTab, tabId: number, known?: ch
   const tab = known ?? (await chrome.tabs.get(tabId));
   if (ownExtensionPage(tab.url) || ownExtensionPage(tab.pendingUrl)) throw new Error(UI_PAGE_TARGET_ERROR);
   await assertBinding(turnTab, tabId, tab);
+  // 클릭으로 열려 따라가는 탭이면 도구 실행과 같게 지금 앞에 보이는지·따라가기 시작한 문서인지도 본다(모델 문맥도 같은 탭만).
+  const top = turnTab.popups?.[turnTab.popups.length - 1];
+  if (top && top.tabId === tabId && top.kind === "tab") await assertTabPopupVisible(top, tab);
   return tab;
 }
 
@@ -469,6 +476,8 @@ export async function callContentTool<T = unknown>(
     }
     debugLog("tool:inject_retry", toolName, "warn");
     try {
+      // 주입 직전에도 같은 대상 확인(#349 — 확장 페이지·깨진 묶음의 탭에는 주입하지 않는다).
+      await checkTargetTab(turnTab, tabId);
       await injectContentScript(tabId);
     } catch (injectErr) {
       endCall("inject_fail");

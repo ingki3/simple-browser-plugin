@@ -152,7 +152,12 @@ export default [
       });
       const other = await h.ctx.newPage();
       await other.goto(`chrome-extension://${h.extId}/src/sidepanel/index.html`);
-      await other.waitForTimeout(600);
+      // 창 하나에 화면 하나(#349): 둘째 패널은 따로 일반 창으로 옮긴다.
+      await h.sw.evaluate(async (url) => {
+        const t = (await chrome.tabs.query({})).filter((x) => x.url === url).pop();
+        if (t?.id !== undefined) await chrome.windows.create({ tabId: t.id, focused: false });
+      }, other.url());
+      await other.locator("button.composer-btn.mic").waitFor({ timeout: 5000 });
       await speak(h);
       await other.locator("button.composer-btn.mic").click();
       await other.waitForTimeout(1200);

@@ -304,7 +304,9 @@ export type PanelToBg =
   | { kind: "surface_hello"; windowId: number | null }
   // 대화를 팝업 창으로 옮기기(#349). move_begin을 보내기 전에 패널은 화면을 고정한다. move_snapshot은 move_ready를 받은 뒤의 화면 상태.
   | { kind: "move_begin"; conversationId: string }
-  | { kind: "move_snapshot"; conversationId: string; snapshot: unknown };
+  | { kind: "move_snapshot"; conversationId: string; snapshot: unknown }
+  // 새 팝업 창이 옮겨 받은 화면 상태를 반영했다(#349 — 이 응답을 받아야 대화를 넘기고 옛 패널에 끝났다고 알린다).
+  | { kind: "handoff_ack" };
 
 export type DebugLevel = "info" | "warn" | "error";
 export interface DebugEvent {
