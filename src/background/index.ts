@@ -1,7 +1,7 @@
 import { keepassxcAssociate, keepassxcForget, keepassxcStatus } from "./keepassxc";
 import { PORT_NAME, SETTINGS_KEY, type BgToPanel, type PanelToBg, type Settings, type ToolbarOpens } from "@/lib/messages";
 import { HandoffBuffer, isPanelUrl, popupOwns, surfaceActive, surfaceBrowserWindow, surfaceKey, surfaceOf, validSnapshot, type Surface, type SurfaceSnapshot } from "@/lib/uiSurface";
-import { bindingOfPopup, onBindingChange, openPopupWindow, panelUrl, pendingPopupOpens, popupOpening, popupBindings, popupOfBrowser, uiWindowsReady } from "./uiWindows";
+import { bindingOfPopup, onBindingChange, openPopupWindow, panelUrl, pendingPopupOpens, popupOpening, setPopupOwner, popupBindings, popupOfBrowser, uiWindowsReady } from "./uiWindows";
 import { PARK_TTL_MS, ParkedConversations, prevDisconnectDetail, type PanelClose, type ResumeMissing } from "@/lib/panelLink";
 import { normalizeSettings } from "@/lib/settings";
 import { ChatAgent } from "./agent/chatAgent";
@@ -124,7 +124,7 @@ function fromExtensionPage(port: chrome.runtime.Port): boolean {
 // 대화 연결 하나(패널 문서 하나의 포트).
 interface PanelLink {
   port: chrome.runtime.Port;
-  // 이 연결을 연 문서(같은 문서의 다시 연결은 같은 값).
+  // 이 연결의 화면 열쇠(같은 화면의 다시 연결·새로고침은 같은 값).
   docKey: () => string;
   close: () => void;
   agent: () => ChatAgent | null;
@@ -178,9 +178,12 @@ const TAB_MOVED = { title: "작업을 멈췄습니다", message: "작업하던 �
 const panelLinks = new Set<PanelLink>();
 // 팝업 창마다 대화를 맡는 연결 하나(#349 — 먼저 붙은 연결, 끊기면 풀림).
 const popupOwners = new Map<number, PanelLink>();
-// 일반 창마다 대화를 맡는 패널 문서 하나(#349 — 사이드 패널·탭 패널 중 먼저 붙은 문서). 포트가 아니라 문서로 잡아 같은 문서의 다시
-// 연결(#243)은 그대로 맡고, 문서가 닫히면 풀어 그 창의 다른 패널이 맡는다. 다른 패널은 "다른 화면에서 사용 중".
+// 일반 창마다 대화를 맡는 패널 하나(#349 — 사이드 패널·탭 패널 중 먼저 붙은 화면). 포트가 아니라 화면(사이드 패널은 창마다 하나,
+// 탭 패널은 그 탭)으로 잡아 같은 화면의 다시 연결(#243)·새로고침은 그대로 맡고, 그 화면의 연결이 기한 넘게 없으면 그 창의 다른 패널이
+// 맡는다. 다른 패널은 "다른 화면에서 사용 중".
 const panelOwnerDoc = new Map<number, string>();
+// 맡던 패널 문서의 연결이 끊긴 창 → 그 문서가 다시 연결할 수 있는 기한(그 안에는 다른 패널이 가져가지 않는다).
+const panelOwnerGrace = new Map<number, number>();
 
 function settledPanelLinkOf(windowId: number): PanelLink | undefined {
   return [...panelLinks].find((l) => {
@@ -192,7 +195,12 @@ function settledPanelLinkOf(windowId: number): PanelLink | undefined {
 // 그 창의 패널 소유를 다음 패널(있으면)에 넘긴다.
 function releasePanelOwner(windowId: number, docKey: string): void {
   if (panelOwnerDoc.get(windowId) !== docKey) return;
-  if ([...panelLinks].some((l) => l.docKey() === docKey)) return;
+  // 같은 창에서 그 문서가 다시 연결했으면 그대로(다른 창으로 옮겨 간 같은 문서는 이 창을 맡지 않는다).
+  if ([...panelLinks].some((l) => l.docKey() === docKey && l.surface()?.kind !== "popup" && (l.surface() as { windowId: number | null } | null)?.windowId === windowId)) {
+    panelOwnerGrace.delete(windowId);
+    return;
+  }
+  panelOwnerGrace.delete(windowId);
   panelOwnerDoc.delete(windowId);
   const next = settledPanelLinkOf(windowId);
   if (next) panelOwnerDoc.set(windowId, next.docKey());
@@ -284,6 +292,8 @@ function finishClaim(owner: PanelLink): void {
   handoffs.delete(h.id);
   h.claimed = true;
   if (h.timer !== null) clearTimeout(h.timer);
+  // 이제 그 창의 대화는 이 팝업이 맡는다(그 전까지 등록부에는 패널이 맡는 것으로 적혀 있었다).
+  if (h.popupWindowId !== null) setPopupOwner(h.popupWindowId, "popup");
   finishFrom(h);
   for (const l of panelLinks) l.notifySurface();
 }
@@ -520,8 +530,8 @@ chrome.runtime.onConnect.addListener((port) => {
   // 준비 중인 반복 작업 이어서 진행·페이지 제안 실행 수(#349 — 그 사이에는 옮기지 않는다).
   let preparing = 0;
   let disconnected = false;
-  // 이 연결을 연 문서(#349 — 창마다 대화를 맡는 패널 문서).
-  const docKey = (sender as { documentId?: string }).documentId ?? `port-${panelConnectSeq + 1}`;
+  // 이 연결의 화면 열쇠(#349 — 창마다 대화를 맡는 패널). 사이드 패널은 창마다 하나라 "sidepanel", 탭 패널은 그 탭.
+  const docKey = sender.tab?.id !== undefined ? `tab:${sender.tab.id}` : "sidepanel";
   const connectedAt = Date.now();
   let lastHeartbeatAt: number | null = null;
   // 화면(#349). 정해지기 전에는 대화 동작을 처리하지 않는다(메시지는 순서대로 기다린다).
@@ -623,8 +633,15 @@ chrome.runtime.onConnect.addListener((port) => {
     if (surface.kind !== "popup" && surface.windowId !== null) {
       void rememberPanelDocument((sender as { documentId?: string }).documentId, surface.windowId);
       // 맡은 문서가 없거나 그 문서의 연결이 하나도 없으면(닫혔거나 다시 연결 전) 이 문서가 맡는다.
-      const owner = panelOwnerDoc.get(surface.windowId);
-      if (!owner || ![...panelLinks].some((l) => l !== link && l.docKey() === owner)) panelOwnerDoc.set(surface.windowId, docKey);
+      // 다만 맡던 문서가 끊긴 지 얼마 안 됐으면(다시 연결할 기한 안) 그 문서만 다시 맡을 수 있다.
+      const W = surface.windowId;
+      const owner = panelOwnerDoc.get(W);
+      const inGrace = (panelOwnerGrace.get(W) ?? 0) > Date.now();
+      const ownerConnected = [...panelLinks].some((l) => l !== link && l.docKey() === owner && (l.surface() as { windowId: number | null } | null)?.windowId === W);
+      if (!owner || owner === docKey || (!ownerConnected && !inGrace)) {
+        panelOwnerDoc.set(W, docKey);
+        if (owner === docKey) panelOwnerGrace.delete(W);
+      }
     }
     if (surface.kind === "popup") tryClaim(surface.popupWindowId);
     surfaceSettled = true;
@@ -861,7 +878,7 @@ chrome.runtime.onConnect.addListener((port) => {
       h.state = "await_claim";
       return true;
     };
-    openPopupWindow(h.browserWindowId, onCreated)
+    openPopupWindow(h.browserWindowId, onCreated, { initialOwner: "panel" })
       .then(({ popupWindowId, created }) => {
         // 창 생성 응답보다 새 팝업의 연결이 먼저 받아 갔다(옛 패널에는 받을 때 알렸다).
         if (h.claimed) return;
@@ -992,7 +1009,8 @@ chrome.runtime.onConnect.addListener((port) => {
       // 맡던 패널 문서의 연결이 끊김: 같은 문서가 다시 연결할 틈(1.5초)을 두고, 그래도 연결이 없으면 그 창의 다른 패널에 넘긴다.
       if (surface && surface.kind !== "popup" && surface.windowId !== null && panelOwnerDoc.get(surface.windowId) === docKey) {
         const W = surface.windowId;
-        setTimeout(() => releasePanelOwner(W, docKey), 1_500);
+        panelOwnerGrace.set(W, Date.now() + 1_500);
+        setTimeout(() => releasePanelOwner(W, docKey), 1_600);
       }
       // 옮기는 중에 옛 패널이 닫힘: 화면 상태를 받기 전이면 옮길 것이 없으니 멈춘다. 받은 뒤면 팝업으로 계속 옮긴다.
       if (link.moving) {

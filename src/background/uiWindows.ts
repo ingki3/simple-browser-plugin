@@ -137,7 +137,9 @@ export async function pendingPopupOpens(): Promise<void> {
 export function openPopupWindow(
   browserWindowId: number,
   onCreated?: (popupWindowId: number) => boolean,
-  opts: { decideOwner?: () => Promise<boolean>; panelActiveNow?: () => boolean } = {},
+  // initialOwner "panel": ⧉ 옮기기로 여는 팝업 — 새 팝업이 옮겨 받았다고 답할 때까지(setPopupOwner) 패널이 맡는 것으로 적는다
+  // (그 사이 워커가 다시 떠 인계 기록을 잃어도 빈 팝업이 대화를 맡지 않게).
+  opts: { decideOwner?: () => Promise<boolean>; panelActiveNow?: () => boolean; initialOwner?: "panel" } = {},
 ): Promise<{ popupWindowId: number; created: boolean }> {
   const inflight = opening.get(browserWindowId);
   // 이미 여는 중이면 그 결과를 함께 쓴다(이 요청이 만든 창은 아니므로 created false로 돌려준다).
@@ -169,7 +171,7 @@ export function openPopupWindow(
     const popupId = created.id;
     // 만든 즉시(다른 await 전에) 등록한다 — 그 뒤 팝업이 닫히면 onRemoved가 지운다. 등록 전에 이미 닫혔으면(closedWindows) 등록하지 않는다.
     if (closedWindows.has(popupId)) throw new Error("팝업 창이 닫혔습니다.");
-    const owner: "popup" | "panel" = panelOwns || (!!opts.panelActiveNow && opts.panelActiveNow()) ? "panel" : "popup";
+    const owner: "popup" | "panel" = opts.initialOwner === "panel" || panelOwns || (!!opts.panelActiveNow && opts.panelActiveNow()) ? "panel" : "popup";
     const binding: PopupBinding = { popupWindowId: popupId, browserWindowId, ...(owner === "panel" ? { owner } : {}) };
     bindings = [...bindings.filter((b) => b.popupWindowId !== popupId), binding];
     // 만드는 사이 묶을 창이 닫혔으면 만든 창을 닫는다(등록은 onRemoved가 지운다).
@@ -263,6 +265,16 @@ chrome.windows.onRemoved.addListener((windowId) => {
     if (popup || bound.length) await save();
   })();
 });
+
+// 옮기기를 넘겨받은 팝업을 그 창의 대화를 맡는 팝업으로 바꾼다(#349 — handoff_ack 뒤). 알림은 저장보다 먼저.
+export function setPopupOwner(popupWindowId: number, owner: "popup" | "panel"): void {
+  const b = bindingOfPopup(popupWindowId);
+  if (!b || b.detached) return;
+  const next: PopupBinding = { popupWindowId: b.popupWindowId, browserWindowId: b.browserWindowId, ...(owner === "panel" ? { owner } : {}) };
+  bindings = bindings.map((x) => (x.popupWindowId === popupWindowId ? next : x));
+  emit({ kind: "opened", binding: next });
+  void save();
+}
 
 // 창 id가 등록한 팝업이면 그 팝업이 묶인 브라우저 창으로 바꾼다(묶음이 깨졌으면 오류). 아니면 그대로(#349 — 패널 화면의
 // 현재 탭·기억하기·설정 열기·방문 기록 고르기가 팝업 창 자신이 아니라 묶인 창을 보게).
