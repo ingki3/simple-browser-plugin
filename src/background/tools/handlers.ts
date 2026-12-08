@@ -192,6 +192,18 @@ export async function recheckTabPopup(turnTab: TurnTab, tabId: number): Promise<
   return doc;
 }
 
+// 같은 대상 확인(#349 추가 결정): 도구 실행(resolveTurnTab)과 모델에 보낼 탭 정보(탭 머리말·PDF 확인·도구 탭 주소, agent/tabContext.ts)가
+// 함께 쓴다. 턴이 멈췄거나 묶음이 깨졌으면, 탭이 확장 페이지(chrome-extension: — 도우미 화면·설정·다른 확장)면, 팝업 요청에서 탭이
+// 있어야 할 창에 없으면 던진다(부른 쪽은 그 탭을 건드리지도, 주소·제목을 모델에 보내지도 않는다). known: 이미 읽은 탭.
+export async function checkTargetTab(turnTab: TurnTab, tabId: number, known?: chrome.tabs.Tab): Promise<chrome.tabs.Tab> {
+  if ("error" in turnTab) throw new Error(turnTab.error);
+  if (turnTab.broken) throw new Error(turnTab.broken);
+  const tab = known ?? (await chrome.tabs.get(tabId));
+  if (ownExtensionPage(tab.url) || ownExtensionPage(tab.pendingUrl)) throw new Error(UI_PAGE_TARGET_ERROR);
+  await assertBinding(turnTab, tabId, tab);
+  return tab;
+}
+
 // 팝업 창의 요청(#349): 묶음이 깨졌으면, 또는 도구가 동작할 탭이 있어야 할 창에 없으면(원래 탭·탭 팝업은 묶인 창, 따라가는 팝업 창은
 // 따라가기 시작한 그 창) 멈춘다. 보내기·재시도 직전마다 부른다.
 export async function assertBinding(turnTab: TurnTab, tabId: number, known?: chrome.tabs.Tab): Promise<void> {
@@ -333,9 +345,8 @@ export async function resolveTurnTab(
     if (isPopup) await pruneClosedPopups(turnTab);
     throw new Error(closedMsg);
   }
-  await assertBinding(turnTab, tabId, tab);
-  // 승인을 기다리는 사이 그 탭이 이 확장의 페이지(도우미 화면·설정)로 바뀌었으면 건드리지 않는다(#349 — 실행할 때 다시 본다).
-  if (ownExtensionPage(tab.url) || ownExtensionPage(tab.pendingUrl)) throw new Error(UI_PAGE_TARGET_ERROR);
+  // 승인을 기다리는 사이 그 탭이 확장 페이지로 바뀌었거나 묶음이 깨졌으면 건드리지 않는다(#349 — 같은 대상 확인).
+  await checkTargetTab(turnTab, tabId, tab);
   if (!opts.allowInternal && isBrowserInternalUrl(tab.url)) {
     // 방금 내부 페이지에서 웹 주소로 이동을 시작했으면 탭 주소는 이동이 확정될 때까지 내부 페이지로 남는다.
     // 진행 중인 이동을 기다린 뒤 다시 본다. 막 열린 팝업 창(about:blank에서 시작)도 같다.
@@ -346,7 +357,7 @@ export async function resolveTurnTab(
       if (isPopup) await pruneClosedPopups(turnTab);
       throw new Error(closedMsg);
     }
-    if (ownExtensionPage(tab.url) || ownExtensionPage(tab.pendingUrl)) throw new Error(UI_PAGE_TARGET_ERROR);
+    await checkTargetTab(turnTab, tabId, tab);
     if (isBrowserInternalUrl(tab.url)) throw new Error(isPopup ? POPUP_BLANK_ERROR : INTERNAL_PAGE_ERROR);
   }
   if (isPopup) {

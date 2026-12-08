@@ -3,10 +3,18 @@
 // npm test(Node 타입 제거 실행)로 시험하므로 다른 모듈을 불러오지 않는다. 판정은 창 id·탭 id·포트 같은 구조로만 한다.
 
 // 백그라운드가 만든 팝업 창과 그 창이 묶인 일반 브라우저 창. detached: 묶인 창이 닫혔다(새 요청을 받지 않는다).
+// owner: 그 브라우저 창의 대화를 누가 맡는지(#349 추가 결정). ⧉로 옮겨 연 팝업은 popup(기본). 아이콘으로 연 팝업은 그 창의 대화를
+// 패널이 맡고 있으면 panel — 팝업은 "다른 화면에서 사용 중"을 보이고 패널은 그대로 맡는다.
 export interface PopupBinding {
   popupWindowId: number;
   browserWindowId: number;
   detached?: boolean;
+  owner?: "popup" | "panel";
+}
+
+// 팝업이 그 창의 대화를 맡는 묶음인지.
+export function popupOwns(b: PopupBinding): boolean {
+  return !b.detached && b.owner !== "panel";
 }
 
 // 연결을 연 화면.
@@ -51,9 +59,9 @@ export function surfaceOf(sender: SenderInfo, panelUrl: string, bindings: readon
 // 그 화면이 지금 대화를 맡는지(브라우저 창 하나에 화면 하나). popup은 묶인 창이 살아 있을 때만,
 // 사이드 패널·탭은 자기 창에 묶인 팝업 창이 없을 때만. 창을 모르는 사이드 패널은 지금처럼 맡는다.
 export function surfaceActive(s: Surface, bindings: readonly PopupBinding[]): boolean {
-  if (s.kind === "popup") return s.browserWindowId !== null && bindings.some((b) => b.popupWindowId === s.popupWindowId && !b.detached);
+  if (s.kind === "popup") return s.browserWindowId !== null && bindings.some((b) => b.popupWindowId === s.popupWindowId && popupOwns(b));
   if (s.windowId === null) return true;
-  return !bindings.some((b) => b.browserWindowId === s.windowId);
+  return !bindings.some((b) => b.browserWindowId === s.windowId && popupOwns(b));
 }
 
 // 이 화면이 대화를 맡는 브라우저 창(사이드 패널·탭은 자기 창, popup은 묶인 창).

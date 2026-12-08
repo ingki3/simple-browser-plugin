@@ -424,7 +424,7 @@ export default [
     },
   },
   {
-    name: "패널이 다시 연결하는 중에 아이콘(팝업 모드)을 누르면 그 패널의 대화를 이어 받아 팝업으로 옮긴다",
+    name: "아이콘(팝업 모드)은 패널이 대화를 맡은 창에서 빈 팝업만 열고(다른 화면에서 사용 중), 패널의 대화·쓰던 글은 그대로 둔다",
     pages: { "/w1": W1_PAGE },
     async run(h) {
       await setup(h);
@@ -432,19 +432,36 @@ export default [
       try {
         await h.tab.goto(`${h.base}/w1`);
         await h.tab.bringToFront();
-        await h.turn([{ text: "첫 답" }], { noReload: true, text: "첫 요청 재연결" });
+        await h.turn([{ text: "첫 답" }], { noReload: true, text: "패널 대화" });
+        await h.panel.fill("textarea.composer-input", "쓰던 글");
         const W = await windowOfTab(h, h.tab);
-        const { popup } = await waitPopupPage(h, () =>
-          h.sw.evaluate((id) => {
-            globalThis.__sbpPorts.dropPanelPorts();
-            return globalThis.__sbpPorts.openFromAction(id);
-          }, W),
-        );
-        await waitUntil(async () => (await popup.locator(".bubble-user").allInnerTexts()).some((t) => t.includes("첫 요청 재연결")), { label: "팝업에 앞 대화" });
-        const r = await h.turn([describe, { text: "끝" }], { panel: popup, noReload: true, text: "둘째" });
-        expect(okResult(r, "describe_page").title === "W1 페이지", "팝업에서 이어서 요청");
+        const wait = h.ctx.waitForEvent("page", { predicate: (p) => p.url().includes(PANEL_PATH), timeout: 10_000 });
+        await h.sw.evaluate((id) => globalThis.__sbpPorts.openFromAction(id), W);
+        const popup = await wait;
+        await popup.locator(".surface-notice").waitFor({ timeout: 5000 });
+        expect((await popup.locator(".surface-notice").innerText()).includes("다른 화면에서 사용 중"), "팝업은 다른 화면에서 사용 중");
+        const [b] = await bindings(h);
+        expect(b.owner === "panel", `대화는 패널이 맡음(${JSON.stringify(b)})`);
+        expect((await h.panel.locator(".surface-notice").count()) === 0, "패널은 그대로 맡음");
+        expect((await h.panel.locator("textarea.composer-input").inputValue()) === "쓰던 글", "쓰던 글 그대로");
+        expect((await h.panel.locator(".bubble-user").allInnerTexts()).some((t) => t.includes("패널 대화")), "패널 대화 그대로");
+        // 아이콘을 다시 누르면 그 팝업을 앞으로 가져올 뿐(새로 만들거나 옮기지 않음).
+        await h.sw.evaluate((id) => globalThis.__sbpPorts.openFromAction(id), W);
+        await sleep(500);
+        expect((await bindings(h)).length === 1, "팝업은 하나");
+        // 패널의 ⧉는 이미 팝업이 있어 옮기지 않고 안내한다.
+        await h.panel.fill("textarea.composer-input", "");
+        await h.panel.click("button.open-window-btn");
+        await waitUntil(async () => (await h.panel.getByText("팝업 창을 닫은 뒤 다시").count()) > 0, { label: "옮기지 않음 안내" });
+        // 패널은 계속 요청을 받는다(같은 대화). 패널 요청의 대상 탭 규칙(마지막 포커스 창)은 바꾸지 않았고 headless에서는 팝업에서 포커스가
+        // 돌아오지 않으므로, 이 턴은 기본 하네스 탭 대역으로 대상 탭을 정한다(여기서 보는 것은 대화가 이어지는지).
+        await h.sw.evaluate(() => {
+          globalThis.__realTabQuery = false;
+        });
+        const r = await h.turn([describe, { text: "끝" }], { noReload: true, text: "둘째" });
+        expect(okResult(r, "describe_page").title === "W1 페이지", "패널에서 계속 요청");
         const req = await h.sw.evaluate(() => JSON.stringify(globalThis.__modelReqs?.at(-1)?.body?.messages ?? []));
-        expect(req.includes("첫 요청 재연결"), "모델 기록에 앞 요청이 이어진다");
+        expect(req.includes("패널 대화"), "같은 대화가 이어진다");
       } finally {
         await cleanup(h);
       }

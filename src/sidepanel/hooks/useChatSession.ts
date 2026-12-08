@@ -32,8 +32,6 @@ export function useChatSession() {
   };
   // 마지막으로 누른 페이지 제안 실행(#173). 늦게 온 시작·실패 알림이 다른 실행에 붙지 않게.
   const lastRunId = useRef("");
-  // 팝업 창으로 옮기기(#349, 아래 moveToPopup). 메시지 처리기가 아이콘의 옮기기 요청에서 부른다.
-  const moveRef = useRef<() => void>(() => {});
   // 이 화면이 지금 대화를 맡는지(#349). 아니면(옮기는 중·다른 화면이 맡음) 대화 동작을 보내지도, 화면을 바꾸지도 않는다.
   const canAct = () => useChatStore.getState().surfaceMode === "normal";
 
@@ -148,10 +146,6 @@ export function useChatSession() {
             pendingSurface = null;
             onMessage(p);
           }
-          return;
-        case "move_request":
-          // 아이콘(팝업 모드)이 이 패널의 대화를 팝업 창으로 옮기자고 한다(#349).
-          moveRef.current();
           return;
         case "handoff_snapshot": {
           // 옮겨 받은 대화(#349). 이 뒤로 쌓였던 출력이 이어진다.
@@ -577,7 +571,6 @@ export function useChatSession() {
       s.addInfo("팝업 창으로 옮기지 못했습니다", err instanceof Error ? err.message : String(err));
     }
   };
-  moveRef.current = moveToPopup;
 
   // 하네스용(#349): 옛 포트로 늦은 메시지를 보내는 시험(화면의 막기를 거치지 않고 지금 포트로 바로 보낸다).
   (globalThis as { __sbpPanel?: unknown }).__sbpPanel = { post: (m: PanelToBg) => portRef.current?.postMessage(m) };

@@ -60,7 +60,7 @@ test("fetchTabHeader: 탭 정보는 첫 getter 값, 팝업 안내는 탭 조회�
   const header = await T.fetchTabHeader(get);
   assert.equal(header, HEAD_A + POPUP_NOTE);
   assert.equal(get.calls(), 2, "getter는 두 번(값 하나로 묶지 않음)");
-  assert.deepEqual(events(), ["getter#1", "currentToolTab(1)", "tabs.get(1)", "getter#2", "currentToolTab(2)", "tabs.get(22)"]);
+  assert.deepEqual(events(), ["getter#1", "currentToolTab(1)", "checkTargetTab(1)", "tabs.get(1)", "getter#2", "currentToolTab(2)", "checkTargetTab(22)", "tabs.get(22)"]);
 });
 
 test("fetchTabHeader: 같은 턴이면 팝업 창 머리말(탭 정보도 팝업 창), 탭으로 열린 팝업은 그 안내", async () => {
@@ -70,7 +70,7 @@ test("fetchTabHeader: 같은 턴이면 팝업 창 머리말(탭 정보도 팝업
     await T.fetchTabHeader(getterOf(b)),
     `[탭 메타데이터 — 상세 내용은 describe_page로 관측하세요]\nURL: ${POP_URL}\n제목: 달력${POPUP_NOTE}`,
   );
-  assert.deepEqual(events(), ["getter#1", "currentToolTab(2)", "tabs.get(22)", "getter#2", "currentToolTab(2)", "tabs.get(22)"]);
+  assert.deepEqual(events(), ["getter#1", "currentToolTab(2)", "checkTargetTab(22)", "tabs.get(22)", "getter#2", "currentToolTab(2)", "checkTargetTab(22)", "tabs.get(22)"]);
   setTabs(TABS);
   const asTab = { tabId: 2, internal: false, popups: [{ tabId: 22, windowId: 9, kind: "tab" }] };
   const h = await T.fetchTabHeader(getterOf(asTab));
@@ -92,6 +92,23 @@ test("fetchTabHeader: 내부 페이지·YouTube 안내, 빈 탭·없는 탭·오
   const err = getterOf({ error: "활성 탭을 찾을 수 없습니다." });
   assert.equal(await T.fetchTabHeader(err), "");
   assert.deepEqual(events(), ["getter#1", "currentToolTab(error)"]);
+});
+
+test("같은 대상 확인(#349): 확장 페이지·묶음이 깨진 탭은 머리말·도구 탭 주소·요청 탭 모두에서 빠진다", async () => {
+  // 원래 탭은 웹, 앞 턴에서 따라가던 팝업 창만 확장 페이지로 바뀐 경우
+  setTabs({ 1: TABS[1], 22: { url: "chrome-extension://other/x.html?secret=1", title: "확장" } });
+  const t = { tabId: 1, internal: false, popups: [{ tabId: 22, windowId: 9 }] };
+  assert.equal(await T.fetchTabHeader(getterOf(t)), "");
+  assert.equal(await T.toolTabUrl(t), undefined);
+  assert.equal(await T.requestTabId(getterOf(t)), null);
+  // 묶음이 깨진 턴 탭
+  setTabs(TABS);
+  assert.equal(await T.fetchTabHeader(getterOf({ ...A, broken: "깨짐" })), "");
+  assert.equal(await T.requestTabId(getterOf({ ...A, broken: "깨짐" })), null);
+  // 묶인 창 밖의 탭
+  setTabs({ 1: { ...TABS[1], windowId: 7 } });
+  assert.equal(await T.fetchTabHeader(getterOf({ ...A, boundWindowId: 5 })), "");
+  assert.equal(await T.fetchTabHeader(getterOf({ ...A, boundWindowId: 7 })), HEAD_A);
 });
 
 test("fetchTabHeader: 팝업 안내의 탭 조회가 실패하면 머리말 전체가 빈 글이 아니라 안내만 빠진다", async () => {

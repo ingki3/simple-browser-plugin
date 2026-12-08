@@ -319,12 +319,11 @@ export type BgToPanel =
   | { kind: "assistant_chunk"; text: string }
   // 화면 상태(#349): 이 화면이 지금 대화를 맡는지. role popup이면 browserWindowId는 묶인 창. reason: 맡지 않는 이유.
   | { kind: "surface_state"; active: boolean; role: "popup" | "sidepanel" | "tab"; browserWindowId: number | null; reason?: "popup_open" | "detached" | "unknown_window" | "other_owner" }
-  // 옮기기(#349): 패널이 화면 상태를 보내도 된다 / 옮겼다 / 옮기지 못했다(대화는 이 화면에 그대로) / 아이콘에서 옮기기를 요청함.
+  // 옮기기(#349): 패널이 화면 상태를 보내도 된다 / 옮겼다 / 옮기지 못했다(대화는 이 화면에 그대로).
   | { kind: "move_ready"; conversationId: string }
   | { kind: "move_done"; conversationId: string }
   // lost: 옮기다 대화를 멈춰 이 화면의 대화를 이어 갈 수 없다(패널은 새 대화로 비운다).
   | { kind: "move_failed"; conversationId: string; message: string; lost?: boolean }
-  | { kind: "move_request" }
   // 새 팝업 창이 받은 옮긴 화면 상태(lib/uiSurface.ts SurfaceSnapshot). 이 뒤에 쌓였던 출력이 이어진다.
   | { kind: "handoff_snapshot"; snapshot: unknown }
   // 연결이 살아 있는 채 작업을 멈춤(#349 — 묶인 창 닫힘·탭이 다른 창으로 옮겨짐·옮기다 넘침): 응답 중 표시와 미결 카드를 닫고 안내한다.

@@ -1,6 +1,6 @@
 import { keepassxcAssociate, keepassxcForget, keepassxcStatus } from "./keepassxc";
 import { PORT_NAME, SETTINGS_KEY, type BgToPanel, type PanelToBg, type Settings, type ToolbarOpens } from "@/lib/messages";
-import { HandoffBuffer, isPanelUrl, surfaceActive, surfaceBrowserWindow, surfaceKey, surfaceOf, validSnapshot, type Surface, type SurfaceSnapshot } from "@/lib/uiSurface";
+import { HandoffBuffer, isPanelUrl, popupOwns, surfaceActive, surfaceBrowserWindow, surfaceKey, surfaceOf, validSnapshot, type Surface, type SurfaceSnapshot } from "@/lib/uiSurface";
 import { bindingOfPopup, onBindingChange, openPopupWindow, panelUrl, pendingPopupOpens, popupOpening, popupBindings, popupOfBrowser, uiWindowsReady } from "./uiWindows";
 import { PARK_TTL_MS, ParkedConversations, prevDisconnectDetail, type PanelClose, type ResumeMissing } from "@/lib/panelLink";
 import { normalizeSettings } from "@/lib/settings";
@@ -112,7 +112,7 @@ const WORKER_RUN = { id: crypto.randomUUID().slice(0, 8), startedAt: Date.now() 
 let panelConnectSeq = 0;
 // 끊길 때 쉬고 있던 대화(같은 워커 안에서 60초, #243). 같은 패널이 다시 붙어 resume_conversation을 보내면 한 번 꺼내 이어 쓴다.
 // 메모리에만 두고 저장하지 않는다. 만료·밀려나면 abort로 정리한다. key: 보관할 때의 화면(#349 — 같은 화면의 연결에서만 다시 잇는다).
-const parked = new ParkedConversations<{ agent: ChatAgent; key: string; documentId?: string }>((v) => v.agent.abort());
+const parked = new ParkedConversations<{ agent: ChatAgent; key: string }>((v) => v.agent.abort());
 // 백그라운드가 본 마지막 패널 끊김(다음 연결 때 port:prev_disconnect로 남긴다).
 let lastPanelClose: PanelClose | null = null;
 
@@ -172,8 +172,6 @@ const TAB_MOVED = { title: "작업을 멈췄습니다", message: "작업하던 �
 const panelLinks = new Set<PanelLink>();
 // 팝업 창마다 대화를 맡는 연결 하나(#349 — 먼저 붙은 연결, 끊기면 풀림).
 const popupOwners = new Map<number, PanelLink>();
-// 창마다 본 패널 문서(사이드 패널·탭 패널, #349). 아이콘을 누를 때 그 창의 패널 문서가 아직 살아 있는지(연결만 다시 하는 중인지) 본다.
-const knownPanelDocs = new Map<number, Set<string>>();
 
 function handoffSink(h: Handoff): { postMessage: (m: BgToPanel) => void } {
   return {
@@ -253,82 +251,78 @@ function tryClaim(popupWindowId: number): void {
   for (const l of panelLinks) l.notifySurface();
 }
 
-// 아이콘(팝업 모드): 그 창에 팝업이 있으면 포커스만, 대화를 맡은 사이드 패널·탭 패널이 있으면 그 패널에 옮기기를 요청한다
-// (같은 옮기기 절차 — 대화를 잃지 않게). 없으면 빈 팝업을 연다.
+// 아이콘(팝업 모드, #349 추가 결정): 그 창에 팝업이 있으면 앞으로 가져오고, 없으면 빈 팝업을 연다. 열린 패널의 대화는 옮기지 않는다
+// (옮기기는 패널의 ⧉만). 그 창의 대화를 패널이 맡고 있으면 새 팝업은 맡지 않는다(owner "panel" — "다른 화면에서 사용 중").
 async function openPopupFromAction(windowId: number): Promise<void> {
   await uiWindowsReady;
-  const moving = () => [...handoffs.values()].some((h) => h.browserWindowId === windowId);
-  // 이 창의 대화를 옮기는 중이면 그 옮기기가 팝업을 연다(따로 빈 팝업을 열면 옮기기가 실패하고 승인할 화면이 사라진다).
-  if (moving()) return;
-  if (popupOfBrowser(windowId)) {
-    await openPopupWindow(windowId);
-    return;
-  }
-  const hasParked = () => parked.some((v) => v.key === `sidepanel:${windowId}` || v.key === `tab:${windowId}`);
-  const findPanel = () => {
-    const links = [...panelLinks].filter((l) => {
-      const s = l.surface();
-      return !!s && s.kind !== "popup" && s.windowId === windowId && l.active() && !l.moving;
-    });
-    return links.find((l) => l.surface()?.kind === "sidepanel") ?? links[0];
-  };
-  let panel: PanelLink | undefined = findPanel();
-  // 그 창의 패널 문서가 살아 있는데 연결만 다시 하는 중이면(#243 — 쉬던 대화를 보관함에 둠) 잠깐(최대 3초) 기다렸다가 그 패널을 거쳐
-  // 옮긴다. 패널을 닫았으면(문서 없음) 기다리지 않고 바로 연다.
-  // 그 창에서 본 패널 문서(보관한 대화 유무와 관계없이 — 쓰던 글만 있는 패널도) 중 살아 있는 것이 있으면 다시 연결을 기다린다.
-  const docs = new Set<string>(knownPanelDocs.get(windowId) ?? []);
-  parked.some((v) => {
-    if ((v.key === `sidepanel:${windowId}` || v.key === `tab:${windowId}`) && v.documentId) docs.add(v.documentId);
-    return false;
+  // 이 창의 대화를 옮기는 중이면 그 옮기기가 팝업을 연다.
+  if ([...handoffs.values()].some((h) => h.browserWindowId === windowId)) return;
+  await openPopupWindow(windowId, undefined, {
+    decideOwner: () => panelOwnsWindow(windowId),
+    panelActiveNow: () => panelLinkActive(windowId),
   });
-  const alive = !panel && docs.size ? await panelDocumentAlive([...docs]) : false;
-  if (!panel && docs.size && !alive) knownPanelDocs.delete(windowId);
-  if (!panel && alive) {
-    const until = Date.now() + 3_000;
-    while (!panel && Date.now() < until) {
-      await new Promise((r) => setTimeout(r, 100));
-      if (moving()) return;
-      // 다시 연결한 패널이 화면을 정하고, 보관한 대화가 있었으면 이어 받은(대화 객체가 붙은) 뒤에 옮긴다.
-      const p = findPanel();
-      panel = p && (p.agent() || !hasParked()) ? p : undefined;
-    }
-    panel ??= findPanel();
-    // 살아 있는 패널이 끝내 다시 연결하지 않았다 — 빈 팝업을 열면 그 패널이 보관한 대화를 잇지 못하니 열지 않는다(다시 누르면 된다).
-    if (!panel) {
-      debugLog("ui:popup_open_skipped", "패널이 다시 연결하는 중 — 대화를 보존하려고 팝업을 열지 않음", "warn");
-      return;
-    }
-  }
-  if (panel) {
-    try {
-      panel.port.postMessage({ kind: "move_request" } satisfies BgToPanel);
-      return;
-    } catch {
-      /* port closed — 빈 팝업을 연다 */
-    }
-  }
-  // 확인과 열기 사이에 await를 두지 않는다 — 여는 중(opening)이 되면 같은 창의 move_begin은 거절된다.
-  if (moving() || popupOfBrowser(windowId)) return;
-  await openPopupWindow(windowId);
 }
 
-// 보관할 때 적어 둔 패널 문서가 아직 살아 있는지(브라우저가 알려 준 문서 목록 — 사이드 패널은 창 id가 -1일 수 있어 문서 id로 찾는다).
-async function panelDocumentAlive(documentIds: string[]): Promise<boolean> {
-  const getContexts = (chrome.runtime as unknown as { getContexts?: (f: { documentIds?: string[] }) => Promise<Array<{ documentUrl?: string }>> }).getContexts;
+// 그 창에 대화를 맡은 패널 연결이 지금 있는지(동기).
+function panelLinkActive(windowId: number): boolean {
+  return [...panelLinks].some((l) => {
+    const s = l.surface();
+    return !!s && s.kind !== "popup" && s.windowId === windowId && (l.active() || !!l.moving);
+  });
+}
+
+// 아이콘으로 열 팝업이 그 창의 대화를 맡을지: 그 창에 패널 연결이 있거나 살아 있는 패널 문서가 있으면 패널이 맡는다.
+// 패널 문서의 창은 브라우저가 알려 준 값(사이드 패널은 -1일 수 있음)이 없으면 적어 둔 짝으로 찾고, 그래도 모르는 사이드 패널 문서가
+// 있으면 패널 쪽으로 둔다(대화를 잃지 않는 쪽).
+async function panelOwnsWindow(windowId: number): Promise<boolean> {
+  if (panelLinkActive(windowId)) return true;
+  const getContexts = (chrome.runtime as unknown as { getContexts?: (f: object) => Promise<Array<{ documentId?: string; documentUrl?: string; windowId: number; contextType: string }>> }).getContexts;
   if (!getContexts) return false;
+  let ctx: Array<{ documentId?: string; documentUrl?: string; windowId: number; contextType: string }>;
   try {
-    const ctx = await getContexts({ documentIds });
-    return ctx.some((c) => isPanelUrl(c.documentUrl, panelUrl()));
+    ctx = await getContexts({});
   } catch {
     return false;
   }
+  const docs = await panelDocuments();
+  for (const c of ctx) {
+    if (!isPanelUrl(c.documentUrl, panelUrl())) continue;
+    if (c.windowId >= 0 && bindingOfPopup(c.windowId)) continue;
+    const w = c.windowId >= 0 ? c.windowId : c.documentId ? docs[c.documentId] : undefined;
+    if (w === windowId) return true;
+    if (w === undefined && c.contextType === "SIDE_PANEL") return true;
+  }
+  return false;
+}
+
+const PANEL_DOCS_KEY = "sbp_panel_docs";
+async function panelDocuments(): Promise<Record<string, number>> {
+  try {
+    const raw = (await chrome.storage.session.get(PANEL_DOCS_KEY))[PANEL_DOCS_KEY];
+    return raw && typeof raw === "object" ? (raw as Record<string, number>) : {};
+  } catch {
+    return {};
+  }
+}
+let panelDocsWrite: Promise<void> = Promise.resolve();
+function rememberPanelDocument(documentId: string | undefined, windowId: number): Promise<void> {
+  if (!documentId) return Promise.resolve();
+  panelDocsWrite = panelDocsWrite.then(async () => {
+    const docs = await panelDocuments();
+    docs[documentId] = windowId;
+    const keys = Object.keys(docs);
+    for (const k of keys.slice(0, Math.max(0, keys.length - 50))) delete docs[k];
+    await chrome.storage.session.set({ [PANEL_DOCS_KEY]: docs }).catch(() => {});
+  });
+  return panelDocsWrite;
 }
 
 // 등록부가 바뀌면(팝업 생김·닫힘·묶인 창 닫힘) 영향받는 연결을 정리하고 화면 상태를 다시 알린다.
 onBindingChange((change) => {
   const b = change.binding;
   if (change.kind === "opened") {
-    for (const l of [...panelLinks]) {
+    // 아이콘으로 연 팝업이 패널 소유(owner panel)면 패널은 그대로 맡는다.
+    if (popupOwns(b)) for (const l of [...panelLinks]) {
       const s = l.surface();
       if (s && s.kind !== "popup" && s.windowId === b.browserWindowId) l.yieldToPopup();
     }
@@ -441,6 +435,7 @@ async function sidePanelWindow(documentId: string | undefined): Promise<number |
   surfaces: () => [...panelLinks].map((l) => ({ surface: l.surface(), active: l.active(), hasAgent: !!l.agent(), moving: !!l.moving })),
   handoffCount: (): number => handoffs.size,
   openFromAction: (windowId: number) => openPopupFromAction(windowId),
+  panelOwnsWindow: (windowId: number) => panelOwnsWindow(windowId),
 };
 
 // 대화 동작(화면이 대화를 맡을 때만 받는다, #349).
@@ -535,7 +530,7 @@ chrome.runtime.onConnect.addListener((port) => {
     if (active) return { kind: "surface_state", active: true, role, browserWindowId };
     const reason: "popup_open" | "detached" | "unknown_window" | "other_owner" =
       surface.kind === "popup"
-        ? surface.browserWindowId === null || !surfaceActive(surface, popupBindings())
+        ? surface.browserWindowId === null || bindingOfPopup(surface.popupWindowId)?.detached
           ? "detached"
           : "other_owner"
         : surface.windowId === null
@@ -578,14 +573,8 @@ chrome.runtime.onConnect.addListener((port) => {
     if (surface.kind === "popup" && surface.browserWindowId !== null && !popupOwners.has(surface.popupWindowId)) popupOwners.set(surface.popupWindowId, link);
     debugLog("ui:surface", `${surface.kind}${surface.kind === "popup" ? ` 창 ${surface.popupWindowId} → ${surface.browserWindowId ?? "없음"}` : ` 창 ${surface.windowId ?? "모름"}`}`);
     // 옮겨 받을 대화가 있으면 먼저 넘긴 뒤(handoff_snapshot) 화면 상태를 알린다 — 팝업은 화면 상태를 받을 때까지 동작을 보내지 않는다.
-    if (surface.kind !== "popup" && surface.windowId !== null) {
-      const docId = (sender as { documentId?: string }).documentId;
-      if (docId) {
-        const set = knownPanelDocs.get(surface.windowId) ?? new Set<string>();
-        set.add(docId);
-        knownPanelDocs.set(surface.windowId, set);
-      }
-    }
+    // 패널 문서와 그 창을 적어 둔다(#349 — 아이콘으로 연 팝업이 그 창의 대화를 패널이 맡는지 볼 때, 워커가 다시 떠도 찾게).
+    if (surface.kind !== "popup" && surface.windowId !== null) void rememberPanelDocument((sender as { documentId?: string }).documentId, surface.windowId);
     if (surface.kind === "popup") tryClaim(surface.popupWindowId);
     surfaceSettled = true;
     link.notifySurface();
@@ -743,7 +732,12 @@ chrome.runtime.onConnect.addListener((port) => {
         const conversationId = String(msg.conversationId);
         const W = surface && surface.kind !== "popup" ? surface.windowId : null;
         // 창마다 옮기기는 하나만(이 시점에 예약 — 같은 창의 다른 패널이 겹쳐 옮기지 않게).
-        if (W === null || popupOfBrowser(W) || popupOpening(W) || [...handoffs.values()].some((x) => x.browserWindowId === W)) {
+        if (W !== null && popupOfBrowser(W)) {
+          // 아이콘으로 연 팝업(패널이 대화를 맡음)이 이미 있다 — 그 창으로는 옮기지 않는다(보수적).
+          post({ kind: "move_failed", conversationId, message: "이 창에 팝업 창이 이미 열려 있습니다. 팝업 창을 닫은 뒤 다시 눌러 주세요." });
+          return;
+        }
+        if (W === null || popupOpening(W) || [...handoffs.values()].some((x) => x.browserWindowId === W)) {
           post({ kind: "move_failed", conversationId, message: "이 창에서는 팝업 창으로 옮길 수 없습니다." });
           return;
         }
@@ -939,7 +933,7 @@ chrome.runtime.onConnect.addListener((port) => {
       let kept = false;
       if (agent && !busy && activeConversationId && surface) {
         agent.suspendForReconnect();
-        parked.put(activeConversationId, { agent, key: surfaceKey(surface), documentId: (sender as { documentId?: string }).documentId }, now);
+        parked.put(activeConversationId, { agent, key: surfaceKey(surface) }, now);
         kept = true;
         setTimeout(() => parked.expire(Date.now()), PARK_TTL_MS + 1_000);
       } else agent?.abort();

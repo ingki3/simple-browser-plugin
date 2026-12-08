@@ -56,6 +56,16 @@ test("surfaceActive: 브라우저 창 하나에 화면 하나", () => {
   assert.equal(surfaceActive({ kind: "sidepanel", windowId: 1 }, []), true);
 });
 
+test("surfaceActive: 아이콘으로 연 팝업이 패널 소유(owner panel)면 팝업은 쉬고 패널이 맡는다(#349 추가 결정)", () => {
+  const P = [{ popupWindowId: 50, browserWindowId: 1, owner: "panel" }];
+  assert.equal(surfaceActive({ kind: "popup", popupWindowId: 50, browserWindowId: 1 }, P), false);
+  assert.equal(surfaceActive({ kind: "sidepanel", windowId: 1 }, P), true);
+  assert.equal(surfaceActive({ kind: "tab", windowId: 1 }, P), true);
+  const Q = [{ popupWindowId: 50, browserWindowId: 1, owner: "popup" }];
+  assert.equal(surfaceActive({ kind: "popup", popupWindowId: 50, browserWindowId: 1 }, Q), true);
+  assert.equal(surfaceActive({ kind: "sidepanel", windowId: 1 }, Q), false);
+});
+
 test("surfaceBrowserWindow·surfaceKey", () => {
   assert.equal(surfaceBrowserWindow({ kind: "popup", popupWindowId: 50, browserWindowId: 1 }), 1);
   assert.equal(surfaceBrowserWindow({ kind: "sidepanel", windowId: 3 }), 3);

@@ -2,7 +2,7 @@
 // - 요청·승인은 이 등록부에 있는 팝업 창의 최상위 패널 문서에서만 popup으로 받는다(lib/uiSurface.ts surfaceOf).
 // - 서비스 워커가 다시 떠도 창은 남으므로 chrome.storage.session(메모리 전용, 화면·워커만 읽음)에 둔다.
 // - 창 위치·크기는 storage.local에 기억하고, 열 때 모니터 작업 영역 안으로 맞춘다(placePopup).
-import { parseRect, placePopup, type PopupBinding, type Rect } from "@/lib/uiSurface";
+import { parseRect, placePopup, popupOwns, type PopupBinding, type Rect } from "@/lib/uiSurface";
 import { debugLog } from "./debug";
 
 const BINDINGS_KEY = "sbp_ui_popups";
@@ -31,7 +31,7 @@ function parseBindings(raw: unknown): PopupBinding[] {
     if (!b || typeof b !== "object") continue;
     const r = b as Record<string, unknown>;
     if (typeof r.popupWindowId !== "number" || typeof r.browserWindowId !== "number") continue;
-    out.push({ popupWindowId: r.popupWindowId, browserWindowId: r.browserWindowId, ...(r.detached === true ? { detached: true } : {}) });
+    out.push({ popupWindowId: r.popupWindowId, browserWindowId: r.browserWindowId, ...(r.detached === true ? { detached: true } : {}), ...(r.owner === "panel" ? { owner: "panel" as const } : {}) });
   }
   return out;
 }
@@ -46,7 +46,7 @@ async function load(): Promise<void> {
       const popupAlive = await chrome.windows.get(b.popupWindowId).then(() => true, () => false);
       if (!popupAlive) continue;
       const browserAlive = b.detached ? false : await chrome.windows.get(b.browserWindowId).then(() => true, () => false);
-      alive.push(browserAlive ? { popupWindowId: b.popupWindowId, browserWindowId: b.browserWindowId } : { ...b, detached: true });
+      alive.push(browserAlive ? { ...b } : { ...b, detached: true });
     }
     // 읽는 사이 새로 만든 창이 있으면 함께 둔다.
     for (const b of bindings) if (!alive.some((a) => a.popupWindowId === b.popupWindowId)) alive.push(b);
@@ -79,6 +79,11 @@ export function bindingOfPopup(popupWindowId: number): PopupBinding | null {
 // 그 브라우저 창에 묶인(아직 묶음이 살아 있는) 팝업.
 export function popupOfBrowser(browserWindowId: number): PopupBinding | null {
   return bindings.find((b) => b.browserWindowId === browserWindowId && !b.detached) ?? null;
+}
+
+// 그 창의 대화를 맡은(owner popup) 팝업.
+export function owningPopupOf(browserWindowId: number): PopupBinding | null {
+  return bindings.find((b) => b.browserWindowId === browserWindowId && popupOwns(b)) ?? null;
 }
 
 export function onBindingChange(fn: (change: BindingChange) => void): () => void {
@@ -127,7 +132,13 @@ export async function pendingPopupOpens(): Promise<void> {
 // 브라우저 창 W에 묶인 팝업 창을 연다. 이미 있으면 그 창에 포커스만 준다(created false).
 // W는 일반 창이고 시크릿이 아니어야 한다(시크릿 창은 지원하지 않는다).
 // onCreated: 창을 만든 직후, 등록·알림 전에 부른다(옮기기 기록에 창 id를 먼저 두려고). 동시에 들어온 다른 요청의 onCreated는 부르지 않는다.
-export function openPopupWindow(browserWindowId: number, onCreated?: (popupWindowId: number) => boolean): Promise<{ popupWindowId: number; created: boolean }> {
+// opts.decideOwner: 아이콘으로 열 때 그 창의 대화를 패널이 맡는지(true면 owner "panel"). 창을 만들기 전에 묻고,
+// opts.panelActiveNow로 등록 직전에 한 번 더 본다(그 사이 패널이 붙었으면 패널이 맡는다). 없으면(⧉ 옮기기) 팝업이 맡는다.
+export function openPopupWindow(
+  browserWindowId: number,
+  onCreated?: (popupWindowId: number) => boolean,
+  opts: { decideOwner?: () => Promise<boolean>; panelActiveNow?: () => boolean } = {},
+): Promise<{ popupWindowId: number; created: boolean }> {
   const inflight = opening.get(browserWindowId);
   // 이미 여는 중이면 그 결과를 함께 쓴다(이 요청이 만든 창은 아니므로 created false로 돌려준다).
   if (inflight) return inflight.then((r) => ({ popupWindowId: r.popupWindowId, created: false }));
@@ -150,6 +161,7 @@ export function openPopupWindow(browserWindowId: number, onCreated?: (popupWindo
     }
     if (win.incognito) throw new Error("시크릿 창에서는 쓸 수 없습니다.");
     if (win.type !== "normal") throw new Error("일반 브라우저 창에서만 팝업 창을 열 수 있습니다.");
+    const panelOwns = opts.decideOwner ? await opts.decideOwner().catch(() => true) : false;
     const saved = parseRect((await chrome.storage.local.get(POPUP_BOUNDS_KEY))[POPUP_BOUNDS_KEY]);
     const bounds = placePopup(saved, await workAreas(), windowRect(win));
     const created = await chrome.windows.create({ type: "popup", url: panelUrl(), focused: true, ...bounds });
@@ -157,7 +169,8 @@ export function openPopupWindow(browserWindowId: number, onCreated?: (popupWindo
     const popupId = created.id;
     // 만든 즉시(다른 await 전에) 등록한다 — 그 뒤 팝업이 닫히면 onRemoved가 지운다. 등록 전에 이미 닫혔으면(closedWindows) 등록하지 않는다.
     if (closedWindows.has(popupId)) throw new Error("팝업 창이 닫혔습니다.");
-    const binding: PopupBinding = { popupWindowId: popupId, browserWindowId };
+    const owner: "popup" | "panel" = panelOwns || (!!opts.panelActiveNow && opts.panelActiveNow()) ? "panel" : "popup";
+    const binding: PopupBinding = { popupWindowId: popupId, browserWindowId, ...(owner === "panel" ? { owner } : {}) };
     bindings = [...bindings.filter((b) => b.popupWindowId !== popupId), binding];
     // 만드는 사이 묶을 창이 닫혔으면 만든 창을 닫는다(등록은 onRemoved가 지운다).
     const stillThere = !closedWindows.has(browserWindowId) && (await chrome.windows.get(browserWindowId).then(() => true, () => false));
@@ -183,7 +196,7 @@ export function openPopupWindow(browserWindowId: number, onCreated?: (popupWindo
       throw new Error("팝업 창 열기를 그만두었습니다.");
     }
     await save();
-    debugLog("ui:popup_open", `창 ${popupId} → 브라우저 창 ${browserWindowId}`);
+    debugLog("ui:popup_open", `창 ${popupId} → 브라우저 창 ${browserWindowId}${owner === "panel" ? " · 대화는 패널이 맡음" : ""}`);
     emit({ kind: "opened", binding });
     return { popupWindowId: popupId, created: true };
   })();
@@ -209,7 +222,8 @@ export async function focusedBrowserWindowId(): Promise<number | null> {
   await uiWindowsReady;
   const b = bindingOfPopup(w.id);
   if (!b) return w.id;
-  return b.detached ? null : b.browserWindowId;
+  // 대화를 맡은 팝업일 때만 묶인 창으로 바꾼다(패널이 맡는 창의 팝업은 승인을 받는 화면이 아니다).
+  return popupOwns(b) ? b.browserWindowId : null;
 }
 
 let boundsTimer: ReturnType<typeof setTimeout> | null = null;

@@ -4,7 +4,7 @@
 import { popupWhere } from "@/lib/actionTarget";
 import { isBrowserInternalUrl } from "@/lib/siteTrust";
 import { youtubeVideoId } from "@/lib/youtubeUrl";
-import { currentToolTab, topDocumentId, type TurnTab } from "../tools/handlers";
+import { checkTargetTab, currentToolTab, topDocumentId, type TurnTab } from "../tools/handlers";
 
 // 정해진 탭으로 턴 탭을 만든다(반복 작업의 이어서 진행). 탭이 없으면 오류 턴 탭 — 활성 탭으로 대신하지 않는다.
 // 기억하기 제안(#240): 탭이 로딩 중이면 최대 3초 기다린다(이동 직후 끝난 턴·도구가 옛 주소와 글자로 제안하지 않게).
@@ -41,26 +41,37 @@ export async function turnTabOf(tabId: number): Promise<TurnTab> {
 }
 
 // 지금 도구가 동작하는 탭(따라가는 팝업 창이 있으면 그 창)의 주소.
+// 같은 대상 확인(checkTargetTab — 도구 실행과 같은 함수)을 거친다: 확장 페이지·묶음이 깨진 탭이면 주소를 돌려주지 않는다(#349).
 export async function toolTabUrl(turnTab: TurnTab): Promise<string | undefined> {
   const current = await currentToolTab(turnTab);
   if (!current) return undefined;
   try {
-    return (await chrome.tabs.get(current.tabId)).url;
+    return (await checkTargetTab(turnTab, current.tabId)).url;
   } catch {
     return undefined;
   }
 }
 
-// 이번 요청의 도구가 동작할 탭(앞 턴에서 이어 따라가는 팝업 창이 있으면 그 창).
+// 이번 요청의 도구가 동작할 탭(앞 턴에서 이어 따라가는 팝업 창이 있으면 그 창). 같은 대상 확인에 걸리면 null.
 export async function requestTabId(getTurnTab: () => TurnTab): Promise<number | null> {
-  return (await currentToolTab(getTurnTab()))?.tabId ?? null;
+  const turnTab = getTurnTab();
+  const tabId = (await currentToolTab(turnTab))?.tabId ?? null;
+  if (tabId === null) return null;
+  try {
+    await checkTargetTab(turnTab, tabId);
+    return tabId;
+  } catch {
+    return null;
+  }
 }
 
 export async function fetchTabHeader(getTurnTab: () => TurnTab): Promise<string> {
-  const tabId = await requestTabId(getTurnTab);
+  const turnTab = getTurnTab();
+  const tabId = (await currentToolTab(turnTab))?.tabId ?? null;
   if (tabId === null) return "";
   try {
-    const tab = await chrome.tabs.get(tabId);
+    // 모델에 보낼 탭 정보도 도구 실행과 같은 대상 확인을 거친다(#349 — 확장 페이지·묶음이 깨진 탭의 주소·제목은 보내지 않는다).
+    const tab = await checkTargetTab(turnTab, tabId);
     const url = tab.url ?? "";
     const title = tab.title ?? "";
     if (!url && !title) return "";
@@ -79,11 +90,12 @@ export async function fetchTabHeader(getTurnTab: () => TurnTab): Promise<string>
 
 // 앞 턴에서 따라가던 팝업 창을 이어 따라가면 머리말에 알린다(주소는 줄인 꼴만).
 export async function popupHeader(getTurnTab: () => TurnTab): Promise<string> {
-  const current = await currentToolTab(getTurnTab());
+  const turnTab = getTurnTab();
+  const current = await currentToolTab(turnTab);
   if (!current?.popup) return "";
   let where = "";
   try {
-    where = popupWhere((await chrome.tabs.get(current.tabId)).url ?? "");
+    where = popupWhere((await checkTargetTab(turnTab, current.tabId)).url ?? "");
   } catch {
     return "";
   }
