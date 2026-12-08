@@ -39,7 +39,7 @@ import {
   repeatFailureNote,
   spinStopNote,
 } from "./prompts";
-import { fetchTabHeader, loadedPage, requestTabId, toolTabUrl, turnTabOf } from "./tabContext";
+import { fetchTabHeader, loadedPage, requestTab, toolTabUrl, turnTabOf } from "./tabContext";
 import { answerSince, closeDanglingToolCalls, confirmRebases, lastAnswerText } from "./history";
 import { createReplyAccumulator } from "./streamReply";
 import { prepareRequest, type PreparedRequest } from "./requestPrep";
@@ -60,7 +60,7 @@ import { prepareGrantImages } from "../tools/grantImages";
 import { applySettingsUpdate, getSettings, readFlags, setFlag } from "../storage";
 import { beginKeepalive, endKeepalive } from "../keepalive";
 import { debugLog, timeSpan } from "../debug";
-import { detectPdfAtTab, fetchPdfAsBase64 } from "../pdf";
+import { fetchPdfAsBase64, pdfInfoOf } from "../pdf";
 import {
   ContentError,
   topDocumentId,
@@ -778,10 +778,12 @@ export class ChatAgent {
     expect?: TurnExpect,
     attached: { pdfUrl: string | null } = { pdfUrl: null },
   ): Promise<string | OpenRouterContentPart[] | typeof EXPECT_MISMATCH> {
-    const pdfTabId = await requestTabId(() => this.turnTab);
+    // PDF 여부와 모델에 넣을 주소는 같은 대상 확인을 통과한 그 탭 정보에서 정한다(#349 — 다시 읽지 않는다).
+    const pdfTab = await requestTab(() => this.turnTab);
+    const pdfTabId = pdfTab?.id ?? null;
     // 제안 턴: 따라가는 탭이 확인한 탭이어야 한다(팝업을 잇지 않으므로 같아야 정상).
     if (expect && pdfTabId !== expect.tabId) return EXPECT_MISMATCH;
-    const pdfInfo = pdfTabId !== null ? await detectPdfAtTab(pdfTabId) : null;
+    const pdfInfo = pdfTab?.url ? pdfInfoOf(pdfTab.url) : null;
     // 제안 턴: PDF를 받기 전에 확인한 주소·문서인지 본다(다른 페이지의 파일을 받지 않게).
     if (expect && (pdfInfo?.url !== expect.url || (await topDocumentId(expect.tabId)) !== expect.documentId)) return EXPECT_MISMATCH;
 
@@ -2063,9 +2065,6 @@ export class ChatAgent {
         style: settingsNow.translationStyle,
       });
       for (const tabId of translationTabs) this.translationSessions.set(tabId, translationSession);
-      for (const tabId of translationTabs) void topDocumentId(tabId).then((doc) => {
-        if (this.translationSessions.get(tabId) === translationSession) this.translationDocs.set(tabId, doc);
-      });
       execArgs = { ...(execArgs as object), session: translationSession };
     }
     const toolAbort = new AbortController();
@@ -2085,6 +2084,15 @@ export class ChatAgent {
         inputSession: this.inputSession,
         timeoutScale: providerAdapter(this.provider).timeoutScale,
       });
+      // 번역을 실제로 시작한 문서(도구가 끝난 지금의 문서)를 세션에 묶는다(#349 — 옮기기 확인은 그 문서가 아직 그 탭에 있을 때만 센다).
+      if (translationSession) {
+        const session = translationSession;
+        for (const tabId of translationTabs) {
+          if (this.translationSessions.get(tabId) !== session) continue;
+          const doc = await topDocumentId(tabId);
+          if (this.translationSessions.get(tabId) === session) this.translationDocs.set(tabId, doc);
+        }
+      }
       if (this.isStale(turn)) {
         this.reportAfterStop(callId, result.ok, result.summary);
         return false;

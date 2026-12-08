@@ -8,11 +8,13 @@ export interface PdfTabInfo {
 export async function detectPdfAtTab(tabId: number): Promise<PdfTabInfo | null> {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   if (!tab?.url) return null;
-  const url = tab.url;
+  return pdfInfoOf(tab.url);
+}
 
+// 이미 읽은(대상 확인을 거친) 탭 주소로 PDF 여부를 정한다(#349 — 다시 조회하지 않게).
+export function pdfInfoOf(url: string): PdfTabInfo {
   if (/^chrome-extension:\/\/[a-z]+\/.*\.pdf/i.test(url)) return { isPdf: true, url };
   if (/\.pdf(\?|#|$)/i.test(url)) return { isPdf: true, url };
-
   return { isPdf: false, url };
 }
 

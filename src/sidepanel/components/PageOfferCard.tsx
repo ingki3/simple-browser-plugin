@@ -130,13 +130,15 @@ export function PageOfferCard({ id, offer, startOpen, autoDraft = true, initialD
   }, [id, open, name, purpose, modes, slots, hints, optional, overflow, state, drafting]);
   // 닫아도 진행 중인 초안은 버리지 않는다(다시 열면 반영돼 있다).
   const close = () => setOpen(false);
+  const surfaceMode = useChatStore((s) => s.surfaceMode);
   useEffect(() => {
     // autoDraft가 false면(외부 본문 보호 중 remember_page) 자동으로 묻지 않는다 — "다시 채우기"를 누를 때만.
     if (!open || !autoDraft || initialDraft || autoTried.current || offer.warning || !loaded || !settings.rememberPages) return;
     if (useChatStore.getState().surfaceMode !== "normal") return;
     autoTried.current = true;
     void requestDraft();
-  }, [open, loaded, settings.rememberPages]);
+    // 화면이 대화를 다시 맡으면(옮기기가 되돌아옴·팝업이 연결을 마침, #349) 다시 본다.
+  }, [open, loaded, settings.rememberPages, surfaceMode]);
 
   const save = async () => {
     setState("saving");

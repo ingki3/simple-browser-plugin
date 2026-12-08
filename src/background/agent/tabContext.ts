@@ -52,6 +52,18 @@ export async function toolTabUrl(turnTab: TurnTab): Promise<string | undefined> 
   }
 }
 
+// requestTabId와 같되, 대상 확인을 통과한 그 탭 정보를 돌려준다(그 주소를 다시 읽지 않고 쓰려고, #349).
+export async function requestTab(getTurnTab: () => TurnTab): Promise<chrome.tabs.Tab | null> {
+  const turnTab = getTurnTab();
+  const tabId = (await currentToolTab(turnTab))?.tabId ?? null;
+  if (tabId === null) return null;
+  try {
+    return await checkTargetTab(turnTab, tabId);
+  } catch {
+    return null;
+  }
+}
+
 // 이번 요청의 도구가 동작할 탭(앞 턴에서 이어 따라가는 팝업 창이 있으면 그 창). 같은 대상 확인에 걸리면 null.
 export async function requestTabId(getTurnTab: () => TurnTab): Promise<number | null> {
   const turnTab = getTurnTab();

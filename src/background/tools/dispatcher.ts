@@ -629,9 +629,12 @@ export async function buildToolPreview(
 // 클릭 뒤 이동이 시작될 틈. markOptimisticNavigation은 500ms 안에 이동이 시작되지 않으면 기다림을 푼다.
 const CLICK_SETTLE_MS = 700;
 
+// 클릭 전후의 탭 주소(도구 결과에 실린다). 확장 페이지(chrome-extension:)로 바뀌었으면 주소는 빼고 그 종류만 남긴다(#349 — 같은
+// 대상 확인에서 빠지는 페이지의 주소를 모델에 보내지 않게).
 async function tabUrl(tabId: number): Promise<string> {
   try {
-    return (await chrome.tabs.get(tabId)).url ?? "";
+    const url = (await chrome.tabs.get(tabId)).url ?? "";
+    return /^chrome-extension:/i.test(url) ? "chrome-extension:" : url;
   } catch {
     return "";
   }

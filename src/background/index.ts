@@ -277,12 +277,13 @@ function panelLinkActive(windowId: number): boolean {
 async function panelOwnsWindow(windowId: number): Promise<boolean> {
   if (panelLinkActive(windowId)) return true;
   const getContexts = (chrome.runtime as unknown as { getContexts?: (f: object) => Promise<Array<{ documentId?: string; documentUrl?: string; windowId: number; contextType: string }>> }).getContexts;
-  if (!getContexts) return false;
+  // 문서 목록을 볼 수 없으면 판단할 수 없다 — 패널 쪽으로 둔다(패널의 대화와 쓰던 글을 지키는 쪽).
+  if (!getContexts) return true;
   let ctx: Array<{ documentId?: string; documentUrl?: string; windowId: number; contextType: string }>;
   try {
     ctx = await getContexts({});
   } catch {
-    return false;
+    return true;
   }
   const docs = await panelDocuments();
   for (const c of ctx) {
