@@ -110,15 +110,6 @@ export function useChatSession() {
           }
           return;
         }
-        case "move_ready":
-          // 옮기기 2단계(#349): 이 앞의 출력은 모두 받았다 — 지금 화면 상태를 보낸다.
-          if (s.surfaceMode !== "moving" || msg.conversationId !== s.conversationId) return;
-          try {
-            portRef.current?.postMessage({ kind: "move_snapshot", conversationId: s.conversationId, snapshot: s.snapshot() } satisfies PanelToBg);
-          } catch {
-            /* 끊김 — 백그라운드가 옮기기를 멈춘다 */
-          }
-          return;
         case "move_done": {
           pendingSurface = null;
           pushPanelDebug("move:done");
@@ -133,13 +124,9 @@ export function useChatSession() {
         }
         case "move_failed":
           if (s.surfaceMode === "moving") s.setSurfaceMode("normal");
-          pushPanelDebug("move:failed", `${msg.lost ? "대화 멈춤 · " : ""}${msg.message}`, "warn");
-          if (msg.lost) {
-            // 옮기다 대화를 멈췄다 — 이 화면의 대화는 이어 갈 수 없으니 새 대화로 비운다(허락·맡김 표시도 함께).
-            lastRunId.current = "";
-            s.reset();
-          }
-          s.addInfo("팝업 창으로 옮기지 못했습니다", msg.lost ? `${msg.message} 진행 중이던 대화는 멈췄습니다. 새 대화로 다시 요청해 주세요.` : msg.message);
+          pushPanelDebug("move:failed", msg.message, "warn");
+          // 대화는 이 화면에 그대로 있다(옮기기를 그만뒀을 뿐).
+          s.addInfo("팝업 창으로 옮기지 못했습니다", msg.message);
           // 옮기는 사이 받은 화면 상태(다른 화면이 맡게 됨 등)를 이제 반영한다.
           if (pendingSurface) {
             const p = pendingSurface;
@@ -148,17 +135,11 @@ export function useChatSession() {
           }
           return;
         case "handoff_snapshot": {
-          // 옮겨 받은 대화(#349). 이 뒤로 쌓였던 출력이 이어진다.
+          // 옮겨 받은 대화(#349 — 쉬는 대화의 말풍선·카드 상태·쓰던 글).
           const snap = msg.snapshot as ChatSnapshot | null;
           if (snap && typeof snap === "object" && typeof snap.conversationId === "string") {
             s.hydrate(snap);
             pushPanelDebug("move:received", `메시지 ${Array.isArray(snap.messages) ? snap.messages.length : 0}개`);
-            // 반영했다고 알린다(#349 — 백그라운드는 이 답을 받은 뒤에 대화를 넘기고 옛 패널을 끝낸다).
-            try {
-              portRef.current?.postMessage({ kind: "handoff_ack" } satisfies PanelToBg);
-            } catch {
-              /* 끊김 — 다시 연결하면 처음부터 다시 받는다 */
-            }
           }
           return;
         }
@@ -557,13 +538,14 @@ export function useChatSession() {
     send({ kind: "reset_conversation", conversationId });
   };
 
-  // 지금 대화를 팝업 창으로 옮긴다(#349). 먼저 화면을 동기적으로 고정해(승인·취소·요청·초기화를 막음) 옮기는 동안 이 화면에서
-  // 아무것도 바뀌지 않게 한 뒤 move_begin을 보낸다. 화면 상태는 백그라운드의 move_ready를 받은 뒤 보낸다.
+  // 지금 대화를 팝업 창으로 옮긴다(#349 추가 결정 2 — 쉬는 대화만). 응답 중·승인 카드·처리 중인 동작이 있으면 옮기지 않는다
+  // (백그라운드도 다시 본다). 화면을 동기적으로 고정한 뒤(요청·승인을 보내지 않음) 지금 화면 상태와 함께 move_begin을 보낸다.
   const moveToPopup = () => {
     const s = useChatStore.getState();
     if (s.surfaceMode !== "normal" || surfaceInfo().kind === "popup") return;
-    if (s.localPending > 0) {
-      s.addInfo("팝업 창으로 옮기지 못했습니다", "처리 중인 동작(이 페이지 기억하기·저장 카드 저장)이 끝난 뒤 다시 눌러 주세요.");
+    const openCard = s.messages.some((m) => (m.type === "tool_pending" || m.type === "hop_limit") && m.resolved === null);
+    if (s.streaming || openCard || s.localPending > 0) {
+      s.addInfo("팝업 창으로 옮기지 못했습니다", "작업이 끝난 뒤 옮길 수 있습니다.");
       return;
     }
     s.setSurfaceMode("moving");
@@ -571,7 +553,7 @@ export function useChatSession() {
     const port = portRef.current ?? ensureRef.current("즉석");
     try {
       if (!port) throw new Error("연결을 열지 못함");
-      port.postMessage({ kind: "move_begin", conversationId: s.conversationId } satisfies PanelToBg);
+      port.postMessage({ kind: "move_begin", conversationId: s.conversationId, snapshot: s.snapshot() } satisfies PanelToBg);
     } catch (err) {
       s.setSurfaceMode("normal");
       s.addInfo("팝업 창으로 옮기지 못했습니다", err instanceof Error ? err.message : String(err));

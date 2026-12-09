@@ -26,7 +26,8 @@ export function PageOfferCard({ id, offer, startOpen, autoDraft = true, initialD
   // 옮겨 받은 카드(#349)는 앞 화면에서 고친 값으로 시작한다(방문 기록 추천과 달리 "다시 채우기"는 그대로 보인다).
   const start = carriedDraft ?? initialDraft;
   const init = start && start.choices.length === offer.params.length ? start : null;
-  const [name, setName] = useState(start?.name || offer.title);
+  // 옮겨 받은 값은 비운 이름도 그대로 둔다(방문 기록 추천은 이름이 비면 페이지 제목).
+  const [name, setName] = useState(carriedDraft ? carriedDraft.name : initialDraft?.name || offer.title);
   const [purpose, setPurpose] = useState(start?.purpose ?? "");
   const [modes, setModes] = useState<Mode[]>(() => (init ? init.choices.map((c) => c.mode) : offer.params.map(() => "keep")));
   const [slots, setSlots] = useState<string[]>(() => (init ? init.choices.map((c) => (c.mode === "slot" ? c.slot : "")) : offer.params.map(() => "")));

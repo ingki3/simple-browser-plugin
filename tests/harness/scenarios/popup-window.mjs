@@ -134,37 +134,36 @@ export default [
     },
   },
   {
-    name: "승인을 기다리는 중에 옮기면 카드와 대화 허락이 팝업으로 이어지고, 옛 화면의 늦은 승인은 받지 않으며, 주지 않은 허락은 다시 묻는다",
+    name: "승인 카드가 있거나 응답 중이면 옮기지 않고(작업이 끝난 뒤 옮길 수 있습니다), 쉬는 대화는 말풍선·대화 허락과 함께 옮기며 주지 않은 허락은 다시 묻는다",
     pages: { "/t": T_PAGE, "/doc": DOC_PAGE },
     async run(h) {
       await setup(h);
       try {
         const rl = [{ tool: "read_linked_pages", args: { urls: [`${h.base}/doc`] } }, { text: "읽음" }];
-        const r1 = await h.turn(rl, { path: "/t", onCard: (c) => c.locator(".btn-approve-chat").click() });
-        expect(r1.cards === 1, `링크 읽기는 카드로 대화 허락(cards=${r1.cards}, tools=${JSON.stringify(r1.tools.map((t) => [t.name, t.error ?? "ok"]))}, logs=${r1.logs.filter((l) => l.includes("turn:tab")).join("|")})`);
+        const r1 = await h.turn(rl, { path: "/t", text: "링크 읽기", onCard: (c) => c.locator(".btn-approve-chat").click() });
+        expect(r1.cards === 1, `링크 읽기는 카드로 대화 허락(cards=${r1.cards})`);
         const r2 = await h.turn([findC, { click: "누르기" }, { text: "끝" }], { noReload: true, keepRunning: true });
         expect(r2.stoppedAtCard, "누르기 카드에서 기다림");
-        const callId = await h.panel.locator(".tool-pending:not(.resolved)").last().getAttribute("data-call-id");
-        expect(callId, "카드의 callId");
-        const { popup } = await moveToPopup(h);
-        const card = popup.locator(`.tool-pending[data-call-id="${callId}"]:not(.resolved)`);
-        await card.waitFor({ timeout: 5000 });
-        expect((await popup.locator(".chat-grant-bar").count()) > 0, "대화 허락 표시가 팝업에 이어진다");
-        expect((await h.panel.locator(".tool-pending .btn-approve:visible").count()) === 0, "옛 화면에는 누를 수 있는 카드 버튼이 없다(대화 화면은 숨김)");
-        // 옛 포트로 늦은 승인을 직접 보내도 받지 않는다.
+        // 승인 카드가 있으면 ⧉는 옮기지 않는다(패널이 막음).
+        await h.panel.click("button.open-window-btn");
+        await waitUntil(async () => (await h.panel.getByText("작업이 끝난 뒤 옮길 수 있습니다").count()) > 0, { label: "옮기지 않음 안내" });
+        expect((await bindings(h)).length === 0, "팝업을 열지 않음");
+        // 백그라운드도 거절한다(화면의 막기를 거치지 않고 보내도).
         const mark = h.logs.length;
-        await h.panel.evaluate((cid) => globalThis.__sbpPanel.post({ kind: "approve_tool", callId: cid }), callId);
-        await waitUntil(() => h.logs.slice(mark).some((l) => l.includes("ui:refused")), { label: "늦은 승인 거절" });
-        await sleep(600);
-        expect((await h.tab.locator("#out").innerText()) === "", "늦은 승인으로 누르지 않음");
-        expect((await card.count()) === 1, "팝업의 카드는 그대로 기다림");
-        // 팝업에서 승인하면 실행하고 턴이 끝난다.
-        await card.locator(".btn-approve").click();
-        await waitUntil(async () => (await h.tab.locator("#out").innerText()) === "눌림", { label: "팝업 승인으로 누름" });
-        await waitUntil(async () => !(await popup.locator("button.composer-btn.danger").count()), { timeoutMs: 10_000, label: "팝업에서 턴 끝" });
+        await h.panel.evaluate(() => globalThis.__sbpPanel.post({ kind: "move_begin", conversationId: "x", snapshot: { conversationId: "x", messages: [] } }));
+        await sleep(500);
+        expect((await bindings(h)).length === 0 && !h.logs.slice(mark).some((l) => l.includes("ui:move_begin")), "백그라운드도 옮기지 않음");
+        // 카드를 거절해 쉬게 한 뒤 옮긴다.
+        await h.panel.locator(".tool-pending:not(.resolved) .btn-cancel").click();
+        await waitUntil(async () => !(await h.panel.locator("button.composer-btn.danger").count()), { timeoutMs: 10_000, label: "턴 끝" });
+        const { popup } = await moveToPopup(h);
+        expect((await popup.locator(".bubble-user").allInnerTexts()).some((t) => t.includes("링크 읽기")), "말풍선이 옮겨 간다");
+        expect((await popup.locator(".chat-grant-bar").count()) > 0, "대화 허락 표시가 옮겨 간다");
         // 준 대화 허락은 이어진다(다시 묻지 않음).
         const r3 = await h.turn(rl, { panel: popup, noReload: true });
         expect(r3.cards === 0 && !r3.stoppedAtCard, `허락한 링크 읽기는 묻지 않는다(cards=${r3.cards})`);
+        const req = await h.sw.evaluate(() => JSON.stringify(globalThis.__modelReqs?.at(-1)?.body?.messages ?? []));
+        expect(req.includes("링크 읽기"), "같은 대화 기록이 이어진다");
         // 주지 않은 허락은 넓어지지 않는다(누르기는 다시 묻는다).
         const r4 = await h.turn([findC, { click: "누르기" }, { text: "끝" }], { panel: popup, noReload: true });
         expect(r4.stoppedAtCard, "누르기는 다시 카드");
@@ -396,32 +395,6 @@ export default [
       } finally {
         await other.close().catch(() => {});
         await cleanup(h);
-      }
-    },
-  },
-  {
-    name: "다른 창의 탭에서 승인을 기다리는 대화는 옮기지 않고(창을 먼저 확인), 패널에서 그대로 승인할 수 있다",
-    pages: { "/t": T_PAGE },
-    async run(h) {
-      await setup(h);
-      const extra = [];
-      try {
-        const w3 = await newWindow(h, [`${h.base}/t`]);
-        extra.push(w3.id);
-        await focus(h, w3.id);
-        const r = await h.turn([findC, { click: "누르기" }, { text: "끝" }], { noReload: true, keepRunning: true });
-        expect(r.stoppedAtCard, "누르기 카드에서 기다림");
-        await h.panel.click("button.open-window-btn");
-        await waitUntil(async () => (await h.panel.getByText("다른 브라우저 창의 탭").count()) > 0, {
-          label: "옮기지 않음 안내",
-          detail: async () => `${JSON.stringify(await bindings(h))} ${JSON.stringify(await surfaces(h))} ${h.logs.filter((l) => /turn:tab|ui:/.test(l)).slice(-6).join(" | ")}`,
-        });
-        expect((await bindings(h)).length === 0, "팝업을 만들지 않음");
-        await h.panel.locator(".tool-pending:not(.resolved) .btn-approve").click();
-        const w3page = h.ctx.pages().find((p) => p.url().startsWith(`${h.base}/t`) && p !== h.tab);
-        await waitUntil(async () => (await w3page?.locator("#out").innerText()) === "눌림", { label: "패널 승인으로 누름" });
-      } finally {
-        await cleanup(h, extra);
       }
     },
   },

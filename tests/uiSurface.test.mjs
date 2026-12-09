@@ -1,7 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  HandoffBuffer,
   isPanelUrl,
   parseRect,
   placePopup,
@@ -112,22 +111,6 @@ test("placePopup: 작업 영역을 모르면 묶인 창 영역으로 판단, 기
   assert.equal(def.width, 420);
   assert.equal(def.left, 100 + 1200 - 420 - 16);
   assert.ok(def.top >= 0 && def.top + def.height <= 1080);
-});
-
-test("HandoffBuffer: 순서대로 흘리고, 한도를 넘으면 overflow", () => {
-  const b = new HandoffBuffer(3);
-  for (const x of [1, 2, 3, 4]) b.postMessage(x);
-  assert.equal(b.overflow, true);
-  const got = [];
-  assert.equal(b.drainTo((m) => got.push(m)), true);
-  assert.deepEqual(got, [1, 2, 3]);
-  assert.equal(b.items.length, 0);
-  const c = new HandoffBuffer();
-  c.postMessage("a");
-  c.postMessage("b");
-  assert.equal(c.drainTo(() => {
-    throw new Error("closed");
-  }), false);
 });
 
 test("validSnapshot: 대화 id가 같고 모양이 맞을 때만, 필요한 필드만 담는다", () => {

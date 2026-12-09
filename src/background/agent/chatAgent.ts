@@ -244,8 +244,6 @@ export class ChatAgent {
   private turnTabFor = -1;
   // 이 대화에서 translate_page를 실행한 탭. 중단·새 대화·패널 종료 시 번역을 멈춘다.
   private translatedTabs = new Set<number>();
-  // 번역을 시작한 탭의 최상위 문서(#349 — 옮기기 확인에서 문서가 바뀐 탭의 옛 번역 기록은 세지 않는다).
-  private translationDocs = new Map<number, string | null>();
   // 실제 입력 클릭(0.2.0)의 디버거 상태. 턴이 끝나면 떼고, 새 대화면 새로 만든다(디버깅 취소 선택도 그때 풀린다).
   private inputSession = new InputSession();
 
@@ -368,47 +366,24 @@ export class ChatAgent {
     return "tabId" in t && (t.tabId === tabId || !!t.popups?.some((p) => p.tabId === tabId));
   }
 
-  // 옮기기를 시작할 때(#349): 진행 중인 턴의 탭과 아직 도는 번역의 탭이 새 화면이 묶일 브라우저 창에 있는지. 따라가는 사이트 팝업 창의
-  // 탭은 그 창에 그대로 있으면 된다.
-  async turnInWindow(windowId: number): Promise<boolean> {
-    const t = this.turnTab;
-    const allowed = new Set<number>([windowId, ...("tabId" in t ? (t.popups ?? []).filter((p) => p.kind !== "tab").map((p) => p.windowId) : [])]);
-    for (const id of [...this.translationSessions.keys()]) {
-      const tab = await chrome.tabs.get(id).catch(() => null);
-      if (!tab || allowed.has(tab.windowId)) continue;
-      // 번역을 시작한 문서가 아직 그 탭에 있을 때만 센다(새 문서로 넘어간 탭은 번역이 끝났다).
-      const started = this.translationDocs.get(id);
-      if (started !== undefined && started !== null && (await topDocumentId(id)) !== started) continue;
-      return false;
-    }
-    if (this.idle()) return true;
-    // 진행 중인 턴이 아직 탭을 정하는 중이면(앞 턴의 탭이 남아 있음) 판단할 수 없으니 옮기지 않는다.
-    if (this.turnTabFor !== this.currentTurn) return false;
-    return this.tabsInWindow(t, windowId);
+  // 번역이 진행 중인지(#349 — 번역 세션이 살아 있으면 팝업 창으로 옮기지 않는다).
+  translating(): boolean {
+    return this.translationSessions.size > 0;
   }
 
-  // 옮기기를 확인한 뒤(#349): 진행 중인 턴의 턴 탭에 새 화면이 묶인 창을 적는다(그 뒤 도구는 보내기 직전마다 이 창을 본다).
-  bindTurnTo(windowId: number): void {
-    if ("tabId" in this.turnTab) this.turnTab.boundWindowId = windowId;
-  }
-
-  // 번역 중인 탭이 다른 창으로 옮겨짐(#349): 그 탭의 번역만 멈춘다(동적 재번역이 옮긴 창에서 페이지 글자를 보내지 않게). 다른 탭과
-  // 같이 쓰던 세션이 아니면 세션도 끝낸다. 진행 중인 턴은 그 탭을 쓰지 않으면 그대로 둔다.
+  // 번역 중인 탭이 다른 창으로 옮겨짐(#349): 그 탭의 번역 세션을 끝내고, 그 세션을 같이 쓰던 탭(원래 탭·따라간 탭)의 번역도 모두
+  // 멈춘다(옮긴 창에서 페이지 글자가 번역으로 나가지 않게). 진행 중인 턴은 그 탭을 쓰지 않으면 그대로 둔다.
   stopTranslationFor(tabId: number): void {
     const id = this.translationSessions.get(tabId);
-    if (!this.translatedTabs.has(tabId) && id === undefined) return;
-    this.translatedTabs.delete(tabId);
-    this.translationDocs.delete(tabId);
-    chrome.tabs.sendMessage(tabId, { kind: "translate_stop" }).catch(() => {});
     if (id === undefined) return;
-    this.translationSessions.delete(tabId);
-    if (![...this.translationSessions.values()].includes(id)) endTranslationSession(id);
+    endTranslationSession(id);
+    for (const [t, sid] of [...this.translationSessions]) {
+      if (sid !== id) continue;
+      this.translationSessions.delete(t);
+      this.translatedTabs.delete(t);
+      chrome.tabs.sendMessage(t, { kind: "translate_stop", session: id }).catch(() => {});
+    }
     debugLog("translate:stop", `tab ${tabId} · 다른 창으로 옮겨짐`);
-  }
-
-  // 옮기기를 되돌릴 때(#349): 패널 대화로 돌아오니 창 제한을 푼다(패널 요청은 지금처럼 창에 묶지 않는다).
-  unbindTurn(): void {
-    if ("tabId" in this.turnTab) delete this.turnTab.boundWindowId;
   }
 
   // 묶음이 깨짐(#349 — 묶인 창 닫힘·작업 탭이 다른 창으로 옮겨짐·옮기다 넘침): 진행 중인 것을 멈추고 턴 탭·따라가기 상태를 버린다
@@ -490,7 +465,6 @@ export class ChatAgent {
   private stopTranslations(): void {
     for (const id of this.translationSessions.values()) endTranslationSession(id);
     this.translationSessions.clear();
-    this.translationDocs.clear();
     for (const tabId of this.translatedTabs) {
       chrome.tabs.sendMessage(tabId, { kind: "translate_stop" }).catch(() => {
         /* 탭이 닫혔거나 이동함 — 멈출 대상이 없음 */
@@ -2084,15 +2058,6 @@ export class ChatAgent {
         inputSession: this.inputSession,
         timeoutScale: providerAdapter(this.provider).timeoutScale,
       });
-      // 번역을 실제로 시작한 문서(도구가 끝난 지금의 문서)를 세션에 묶는다(#349 — 옮기기 확인은 그 문서가 아직 그 탭에 있을 때만 센다).
-      if (translationSession) {
-        const session = translationSession;
-        for (const tabId of translationTabs) {
-          if (this.translationSessions.get(tabId) !== session) continue;
-          const doc = await topDocumentId(tabId);
-          if (this.translationSessions.get(tabId) === session) this.translationDocs.set(tabId, doc);
-        }
-      }
       if (this.isStale(turn)) {
         this.reportAfterStop(callId, result.ok, result.summary);
         return false;

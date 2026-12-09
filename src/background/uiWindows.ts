@@ -266,7 +266,7 @@ chrome.windows.onRemoved.addListener((windowId) => {
   })();
 });
 
-// 옮기기를 넘겨받은 팝업을 그 창의 대화를 맡는 팝업으로 바꾼다(#349 — handoff_ack 뒤). 알림은 저장보다 먼저.
+// 옮기기를 넘겨받은 팝업을 그 창의 대화를 맡는 팝업으로 바꾼다(#349 — 새 팝업의 연결이 대화를 넘겨받은 뒤). 알림은 저장보다 먼저.
 export function setPopupOwner(popupWindowId: number, owner: "popup" | "panel"): void {
   const b = bindingOfPopup(popupWindowId);
   if (!b || b.detached) return;

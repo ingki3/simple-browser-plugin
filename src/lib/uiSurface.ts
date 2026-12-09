@@ -1,5 +1,5 @@
 // 도우미 화면(사이드 패널·팝업 창·탭으로 연 패널)의 순수 계산(#349): 연결이 어느 화면인지, 그 화면이 지금 대화를 맡는지,
-// 팝업 창 위치를 화면 안으로 맞추기, 옮기는 동안 대화 객체의 출력을 쌓는 곳, 옮길 화면 상태의 모양 확인.
+// 팝업 창 위치를 화면 안으로 맞추기, 옮길 화면 상태의 모양 확인.
 // npm test(Node 타입 제거 실행)로 시험하므로 다른 모듈을 불러오지 않는다. 판정은 창 id·탭 id·포트 같은 구조로만 한다.
 
 // 백그라운드가 만든 팝업 창과 그 창이 묶인 일반 브라우저 창. detached: 묶인 창이 닫혔다(새 요청을 받지 않는다).
@@ -156,41 +156,7 @@ export function placePopup(saved: Rect | null, workAreas: readonly Rect[], ancho
   return clampInto({ left: base.left + base.width - width - 16, top: base.top + 60, width, height }, anchorArea);
 }
 
-// ── 옮기기(인계) ──
-
-// 옮기는 동안 대화 객체가 보내는 메시지를 쌓아 두었다가 새 화면에 순서대로 흘린다.
-export const HANDOFF_BUFFER_MAX = 4000;
-
-export class HandoffBuffer<M> {
-  readonly items: M[] = [];
-  overflow = false;
-  private readonly max: number;
-
-  constructor(max = HANDOFF_BUFFER_MAX) {
-    this.max = max;
-  }
-
-  postMessage(m: M): void {
-    if (this.items.length >= this.max) {
-      this.overflow = true;
-      return;
-    }
-    this.items.push(m);
-  }
-
-  // 쌓인 것을 순서대로 보내고 비운다. send가 던지면 거기서 멈추고 false.
-  drainTo(send: (m: M) => void): boolean {
-    while (this.items.length) {
-      const m = this.items.shift() as M;
-      try {
-        send(m);
-      } catch {
-        return false;
-      }
-    }
-    return true;
-  }
-}
+// ── 옮기기 ──
 
 // 옮길 화면 상태(패널의 대화 표시). 백그라운드는 내용을 해석하지 않고 새 화면에 그대로 넘긴다 — 승인·허락 판정에는 쓰지 않는다
 // (승인은 백그라운드 대화 객체가 callId로 받는다).
