@@ -32,6 +32,8 @@ export function useChatSession() {
   };
   // 마지막으로 누른 페이지 제안 실행(#173). 늦게 온 시작·실패 알림이 다른 실행에 붙지 않게.
   const lastRunId = useRef("");
+  // 다시 연결한 뒤 앞 대화를 이어 쓸지 답을 기다리는 중인지(#349 — 그 답이 화면에 반영되기 전에는 옮기지 않는다).
+  const resumePending = useRef(false);
   // 이 화면이 지금 대화를 맡는지(#349). 아니면(옮기는 중·다른 화면이 맡음) 대화 동작을 보내지도, 화면을 바꾸지도 않는다.
   const canAct = () => useChatStore.getState().surfaceMode === "normal";
 
@@ -163,6 +165,7 @@ export function useChatSession() {
         case "conversation_resume": {
           if (!resumeAsked || !acceptResume(msg, { gen, conversationId: s.conversationId })) return;
           resumeAsked = null;
+          resumePending.current = false;
           const busy = droppedBusy;
           droppedBusy = false;
           if (msg.resumed) pushPanelDebug("conversation:resumed", `세대 ${msg.gen}`);
@@ -369,6 +372,7 @@ export function useChatSession() {
           droppedBusy = true;
         }
         resumeAsked = null;
+        resumePending.current = false;
         lastDrop = { conversationId: s.conversationId, hadConversation: s.messages.some((m) => m.type === "user") };
         const lastErr = chrome.runtime.lastError?.message;
         pushPanelDebug(
@@ -392,6 +396,7 @@ export function useChatSession() {
       lastDrop = null;
       if (connectedOnce && resumeNeeded(drop, s.conversationId)) {
         resumeAsked = { gen: myGen, conversationId: s.conversationId };
+        resumePending.current = true;
         try {
           port.postMessage({ kind: "resume_conversation", conversationId: s.conversationId, gen: myGen } satisfies PanelToBg);
         } catch {
@@ -550,7 +555,7 @@ export function useChatSession() {
     const s = useChatStore.getState();
     if (s.surfaceMode !== "normal" || surfaceInfo().kind === "popup") return;
     const openCard = s.messages.some((m) => (m.type === "tool_pending" || m.type === "hop_limit") && m.resolved === null);
-    if (s.streaming || openCard || s.localPending > 0) {
+    if (s.streaming || openCard || s.localPending > 0 || resumePending.current) {
       s.addInfo("팝업 창으로 옮기지 못했습니다", "작업이 끝난 뒤 옮길 수 있습니다.");
       return;
     }

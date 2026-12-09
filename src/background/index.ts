@@ -398,7 +398,8 @@ chrome.tabs.onDetached.addListener((tabId) => {
 });
 
 // 번역한 탭이 닫히거나 새 문서로 넘어가면(새로고침·이동) 그 탭은 이 대화의 번역 탭이 아니다(#349 — 번역 중이라 옮기지 못하는 일이
-// 남지 않게). 문서가 바뀐 경우는 대화가 쉬는 동안만 지운다(진행 중인 번역 요청이 그 탭이 다 뜨기를 기다리는 사이 지우지 않게).
+// 남지 않게). 문서가 바뀐 경우는 그 탭을 지금 턴이 쓰고 있지 않을 때만 지운다(진행 중인 번역 요청이 그 탭이 다 뜨기를 기다리는 사이
+// 지우지 않게).
 chrome.tabs.onRemoved.addListener((tabId) => {
   for (const l of panelLinks) l.agent()?.forgetTranslationTab(tabId);
 });
@@ -406,7 +407,7 @@ chrome.webNavigation.onCommitted.addListener((d) => {
   if (d.frameId !== 0) return;
   for (const l of panelLinks) {
     const a = l.agent();
-    if (a?.idle()) a.forgetTranslationTab(d.tabId);
+    if (a && !a.involvesTab(d.tabId)) a.forgetTranslationTab(d.tabId);
   }
 });
 
@@ -628,6 +629,17 @@ chrome.runtime.onConnect.addListener((port) => {
       const bw = surface.browserWindowId;
       if ([...moves.values()].some((m) => m.browserWindowId === bw && m.popupWindowId === null)) await pendingPopupOpens();
       if (disconnected) return;
+    }
+    // 이 연결보다 나중에 받은 같은 화면의 연결이 이미 화면을 정했으면 이 연결은 쓰지 않는다(대체된 포트는 다시 맡지 않게 바로 닫는다).
+    if ([...panelLinks].some((l) => l !== link && l.seq() > mySeq && sameSurfaceAs(l))) {
+      debugLog("ui:superseded", "같은 화면의 더 나중 연결이 이미 맡음 · 이 연결을 닫음", "warn");
+      link.close();
+      try {
+        port.disconnect();
+      } catch {
+        /* already closed */
+      }
+      return;
     }
     // 같은 화면의 옛 연결이 있으면 이 연결이 맡는다: 옛 연결은 바로 정리해 끊는다(쉬던 대화는 보관돼 이 연결의 다시 잇기가 꺼내고,
     // 돌던 작업은 멈춘다 — 옛 포트의 늦은 요청도 받지 않는다).
