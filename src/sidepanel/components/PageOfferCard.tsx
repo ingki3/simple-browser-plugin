@@ -87,6 +87,8 @@ export function PageOfferCard({ id, offer, startOpen, autoDraft = true, initialD
     const seq = ++draftSeq.current;
     setDrafting(true);
     setDraftFailed(false);
+    // 초안을 받는 동안은 팝업 창으로 옮기지 않는다(#349 — 응답이 옛 화면에만 닿아 잃지 않게).
+    useChatStore.getState().bumpLocalPending(1);
     try {
       const res = (await chrome.runtime.sendMessage({ kind: "saved_link_draft", offerId: offer.offerId })) as
         | { ok: boolean; data?: Draft | null }
@@ -114,6 +116,7 @@ export function PageOfferCard({ id, offer, startOpen, autoDraft = true, initialD
       // 초안 없이 직접 정한다.
       if (seq === draftSeq.current) setDraftFailed(true);
     } finally {
+      useChatStore.getState().bumpLocalPending(-1);
       if (seq === draftSeq.current) setDrafting(false);
     }
   };

@@ -366,6 +366,15 @@ export class ChatAgent {
     return "tabId" in t && (t.tabId === tabId || !!t.popups?.some((p) => p.tabId === tabId));
   }
 
+  // 탭이 닫힘(#349): 그 탭의 번역 기록을 지운다. 그 세션을 쓰는 탭이 더 없으면 세션도 끝낸다.
+  forgetTranslationTab(tabId: number): void {
+    const id = this.translationSessions.get(tabId);
+    this.translatedTabs.delete(tabId);
+    if (id === undefined) return;
+    this.translationSessions.delete(tabId);
+    if (![...this.translationSessions.values()].includes(id)) endTranslationSession(id);
+  }
+
   // 번역이 진행 중인지(#349 — 번역 세션이 살아 있으면 팝업 창으로 옮기지 않는다).
   translating(): boolean {
     return this.translationSessions.size > 0;
