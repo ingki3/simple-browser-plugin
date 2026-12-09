@@ -108,6 +108,9 @@ interface ChatState {
   setChoicePicked: (callId: string, ids: string[]) => void;
   // 화면에서 보낸 뒤 대화에 카드를 더할 응답을 기다리는 수(#349 — 이 페이지 기억 등. 기다리는 동안은 옮기지 않는다).
   localPending: number;
+  // 음성 입력(녹음·받아쓰기) 중인지(#349 — 그동안은 옮기지 않는다).
+  voiceBusy: boolean;
+  setVoiceBusy: (busy: boolean) => void;
   // 옮겨 받은 입력창 글(#349). n이 바뀌면 입력창이 이 글로 채운다.
   composerSeed: { text: string; n: number } | null;
   setComposerText: (text: string) => void;
@@ -177,6 +180,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
   surfaceMode: "normal",
   inactiveReason: null,
   localPending: 0,
+  voiceBusy: false,
+  setVoiceBusy: (busy) => set((s) => (s.voiceBusy === busy ? s : { ...s, voiceBusy: busy })),
   composerSeed: null,
   setComposerText: (text) => {
     composerText = text;

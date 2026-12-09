@@ -62,6 +62,10 @@ export function Composer({ onSend, onAbort, needsKey, onOpenSettings }: Props) {
     },
   });
   const vs = voice.state;
+  // 음성 입력 중이면 팝업 창으로 옮기지 않게 알린다(#349).
+  useEffect(() => {
+    useChatStore.getState().setVoiceBusy(vs.phase === "starting" || vs.phase === "recording" || vs.phase === "transcribing");
+  }, [vs.phase]);
   // 입력창 글을 옮기기용으로 적어 두고(#349), 옮겨 받은 글이 오면 채운다.
   const composerSeed = useChatStore((s) => s.composerSeed);
   useEffect(() => {

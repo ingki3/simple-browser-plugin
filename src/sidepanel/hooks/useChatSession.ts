@@ -163,6 +163,8 @@ export function useChatSession() {
           lastWorker = msg.workerRun;
           return;
         case "conversation_resume": {
+          // 이 연결의 답이면(대화가 그새 바뀌었어도) 기다림은 끝났다(#349 — 옮기기 막힘이 남지 않게).
+          if (msg.gen === gen) resumePending.current = false;
           if (!resumeAsked || !acceptResume(msg, { gen, conversationId: s.conversationId })) return;
           resumeAsked = null;
           resumePending.current = false;
@@ -542,6 +544,7 @@ export function useChatSession() {
 
   const resetConversation = () => {
     if (!canAct()) return;
+    resumePending.current = false;
     // 새 대화에는 이전 대화의 제안 실행 알림을 붙이지 않는다.
     lastRunId.current = "";
     useChatStore.getState().reset();
@@ -555,7 +558,8 @@ export function useChatSession() {
     const s = useChatStore.getState();
     if (s.surfaceMode !== "normal" || surfaceInfo().kind === "popup") return;
     const openCard = s.messages.some((m) => (m.type === "tool_pending" || m.type === "hop_limit") && m.resolved === null);
-    if (s.streaming || openCard || s.localPending > 0 || resumePending.current) {
+    // 연결이 없으면(다시 연결하는 중) 앞 대화를 이어 쓸지 아직 모른다 — 옮기지 않는다. 음성 입력 중이면 녹음을 잃지 않게 옮기지 않는다.
+    if (s.streaming || openCard || s.localPending > 0 || resumePending.current || !portRef.current || s.voiceBusy) {
       s.addInfo("팝업 창으로 옮기지 못했습니다", "작업이 끝난 뒤 옮길 수 있습니다.");
       return;
     }

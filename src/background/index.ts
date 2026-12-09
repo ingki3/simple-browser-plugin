@@ -223,8 +223,15 @@ function releasePanelOwner(windowId: number, docKey: string): void {
   if (next) panelOwnerDoc.set(windowId, next.docKey());
   savePanelOwners();
   // 맡을 패널이 더는 없으면 아이콘으로 연(패널 소유로 적힌) 팝업이 그 창의 대화를 맡는다(옮기는 중이면 그 옮기기가 정한다).
+  // 다만 그 창에 패널 문서가 아직 살아 있으면(연결만 늦음) 넘기지 않는다(열 때와 같은 보수적 확인 — 모르면 패널 쪽).
   const waiting = popupOfBrowser(windowId);
-  if (!next && waiting && waiting.owner === "panel" && !moves.has(windowId)) setPopupOwner(waiting.popupWindowId, "popup");
+  if (!next && waiting && waiting.owner === "panel" && !moves.has(windowId)) {
+    void panelOwnsWindow(windowId).then((panelThere) => {
+      const still = popupOfBrowser(windowId);
+      if (panelThere || !still || still.popupWindowId !== waiting.popupWindowId || still.owner !== "panel" || moves.has(windowId) || panelOwnerDoc.has(windowId)) return;
+      setPopupOwner(waiting.popupWindowId, "popup");
+    });
+  }
   for (const l of panelLinks) l.notifySurface();
 }
 
@@ -407,7 +414,7 @@ chrome.webNavigation.onCommitted.addListener((d) => {
   if (d.frameId !== 0) return;
   for (const l of panelLinks) {
     const a = l.agent();
-    if (a && !a.involvesTab(d.tabId)) a.forgetTranslationTab(d.tabId);
+    if (a) a.forgetTranslationOnNavigation(d.tabId);
   }
 });
 
