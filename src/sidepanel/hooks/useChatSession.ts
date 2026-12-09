@@ -140,6 +140,12 @@ export function useChatSession() {
           if (snap && typeof snap === "object" && typeof snap.conversationId === "string") {
             s.hydrate(snap);
             pushPanelDebug("move:received", `메시지 ${Array.isArray(snap.messages) ? snap.messages.length : 0}개`);
+            // 반영했다고 알린다(#349 — 백그라운드는 이 답을 받은 뒤에 대화를 넘기고 옛 패널을 끝낸다).
+            try {
+              portRef.current?.postMessage({ kind: "handoff_ack" } satisfies PanelToBg);
+            } catch {
+              /* 끊김 — 백그라운드가 옮기기를 그만두고 대화는 옛 패널에 남는다 */
+            }
           }
           return;
         }

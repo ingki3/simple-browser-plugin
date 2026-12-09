@@ -303,7 +303,9 @@ export type PanelToBg =
   // 화면 알림(#349): 연결마다 첫 메시지. windowId는 패널이 본 자기 창(사이드 패널에서 브라우저가 창을 알려 주지 못할 때만 쓴다).
   | { kind: "surface_hello"; windowId: number | null }
   // 대화를 팝업 창으로 옮기기(#349 — 쉬는 대화만). 패널은 화면을 고정한 뒤 지금 화면 상태(말풍선·카드 상태·쓰던 글)를 함께 보낸다.
-  | { kind: "move_begin"; conversationId: string; snapshot: unknown };
+  | { kind: "move_begin"; conversationId: string; snapshot: unknown }
+  // 새 팝업 창이 옮겨 받은 화면 상태를 반영했다(#349 — 이 답을 받아야 대화를 넘긴다).
+  | { kind: "handoff_ack" };
 
 export type DebugLevel = "info" | "warn" | "error";
 export interface DebugEvent {

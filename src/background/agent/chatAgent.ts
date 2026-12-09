@@ -433,9 +433,10 @@ export class ChatAgent {
     this.stoppedKakao = stopped;
   }
 
-  abort(): void {
+  // hard: 연결이 끝나 멈춤(#349 — 패널 닫힘·같은 화면의 새 연결이 맡음). 이미 실행 중인 도구가 멈춘 뒤에 보내지 않게 턴 탭에 깨짐을 적는다.
+  abort(opts: { hard?: boolean } = {}): void {
     // 팝업 창의 요청(#349): 이미 실행 중인 도구(페이지 로딩을 기다리는 입력 등)가 멈춘 뒤에 보내지 않게 그 턴 탭에 깨짐을 적는다.
-    if ("tabId" in this.turnTab && this.turnTab.boundWindowId !== undefined) this.turnTab.broken = BINDING_BROKEN_ERROR;
+    if ("tabId" in this.turnTab && (opts.hard || this.turnTab.boundWindowId !== undefined)) this.turnTab.broken = BINDING_BROKEN_ERROR;
     this.stoppedKakao = null;
     this.currentTurn += 1;
     this.cancelInFlight();
