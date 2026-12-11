@@ -368,9 +368,18 @@ export class ChatAgent {
 
   // 옮기기(#349 추가 결정 3): 이 대화의 번역을 모두 멈춘다(세션을 끝내고 기록을 지우며, 번역한 탭에 멈춤을 보낸다 — 보내지 못해도
   // 기다리지 않는다). 멈춘 번역이 있었으면 true.
+  // 멈춤은 이 대화가 기록한 (탭, 세션) 짝으로만 보낸다 — 그 탭에서 다른 대화가 새로 시작한 번역은 끊지 않는다.
   stopAllTranslations(): boolean {
-    const had = this.translationSessions.size > 0 || this.translatedTabs.size > 0;
-    this.stopTranslations();
+    const had = this.translationSessions.size > 0;
+    for (const id of new Set(this.translationSessions.values())) endTranslationSession(id);
+    for (const [tabId, session] of this.translationSessions) {
+      chrome.tabs.sendMessage(tabId, { kind: "translate_stop", session }).catch(() => {
+        /* 탭이 닫혔거나 이동함 — 멈출 대상이 없음(옮기기는 막지 않는다) */
+      });
+      debugLog("translate:stop", `tab ${tabId} · 팝업 창으로 옮김`);
+    }
+    this.translationSessions.clear();
+    this.translatedTabs.clear();
     return had;
   }
 

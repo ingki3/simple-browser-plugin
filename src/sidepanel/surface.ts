@@ -28,9 +28,10 @@ export function onSurfaceWindowChange(fn: () => void): () => void {
 export function updateSurface(role: "popup" | "sidepanel" | "tab", windowId: number | null): void {
   if (windowId === null) return;
   if (role === "popup") {
-    // 처음에 묶인 창을 알아내지 못한 팝업(워커가 다시 뜨는 중 조회 실패)은 백그라운드가 알려 준 묶인 창으로 고친다(#349).
-    if (info.kind !== "popup" || info.browserWindowId === windowId) return;
-    info = { ...info, browserWindowId: windowId };
+    // 처음에 묶인 창(또는 자기가 팝업이라는 것)을 알아내지 못한 팝업(워커가 다시 뜨는 중 조회 실패)은 백그라운드가 확인한 역할과
+    // 묶인 창으로 고친다(#349).
+    if (info.kind === "popup" && info.browserWindowId === windowId) return;
+    info = { kind: "popup", selfWindowId: info.selfWindowId, browserWindowId: windowId };
     for (const fn of [...listeners]) fn();
     return;
   }
