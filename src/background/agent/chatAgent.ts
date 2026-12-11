@@ -244,8 +244,6 @@ export class ChatAgent {
   private turnTabFor = -1;
   // 이 대화에서 translate_page를 실행한 탭. 중단·새 대화·패널 종료 시 번역을 멈춘다.
   private translatedTabs = new Set<number>();
-  // 번역 세션을 시작한 턴(#349 — 그 탭이 새 문서로 넘어갔을 때, 앞 턴에 시작한 번역이면 끝난 것으로 본다).
-  private translationTurns = new Map<number, number>();
   // 실제 입력 클릭(0.2.0)의 디버거 상태. 턴이 끝나면 떼고, 새 대화면 새로 만든다(디버깅 취소 선택도 그때 풀린다).
   private inputSession = new InputSession();
 
@@ -368,27 +366,12 @@ export class ChatAgent {
     return "tabId" in t && (t.tabId === tabId || !!t.popups?.some((p) => p.tabId === tabId));
   }
 
-  // 탭이 새 문서로 넘어감(#349): 앞 턴에 시작한 번역(또는 쉬는 중)이면 그 탭의 번역은 끝났다(새 문서에는 번역 관찰이 없다).
-  // 지금 턴에 시작한 번역은 지우지 않는다(번역 요청이 그 탭이 다 뜨기를 기다리는 사이).
-  forgetTranslationOnNavigation(tabId: number): void {
-    if (!this.translationSessions.has(tabId)) return;
-    if (!this.idle() && this.translationTurns.get(tabId) === this.currentTurn) return;
-    this.forgetTranslationTab(tabId);
-  }
-
-  // 탭이 닫힘(#349): 그 탭의 번역 기록을 지운다. 그 세션을 쓰는 탭이 더 없으면 세션도 끝낸다.
-  forgetTranslationTab(tabId: number): void {
-    const id = this.translationSessions.get(tabId);
-    this.translatedTabs.delete(tabId);
-    this.translationTurns.delete(tabId);
-    if (id === undefined) return;
-    this.translationSessions.delete(tabId);
-    if (![...this.translationSessions.values()].includes(id)) endTranslationSession(id);
-  }
-
-  // 번역이 진행 중인지(#349 — 번역 세션이 살아 있으면 팝업 창으로 옮기지 않는다).
-  translating(): boolean {
-    return this.translationSessions.size > 0;
+  // 옮기기(#349 추가 결정 3): 이 대화의 번역을 모두 멈춘다(세션을 끝내고 기록을 지우며, 번역한 탭에 멈춤을 보낸다 — 보내지 못해도
+  // 기다리지 않는다). 멈춘 번역이 있었으면 true.
+  stopAllTranslations(): boolean {
+    const had = this.translationSessions.size > 0 || this.translatedTabs.size > 0;
+    this.stopTranslations();
+    return had;
   }
 
   // 번역 중인 탭이 다른 창으로 옮겨짐(#349): 그 탭의 번역 세션을 끝내고, 그 세션을 같이 쓰던 탭(원래 탭·따라간 탭)의 번역도 모두
@@ -400,7 +383,6 @@ export class ChatAgent {
     for (const [t, sid] of [...this.translationSessions]) {
       if (sid !== id) continue;
       this.translationSessions.delete(t);
-      this.translationTurns.delete(t);
       this.translatedTabs.delete(t);
       chrome.tabs.sendMessage(t, { kind: "translate_stop", session: id }).catch(() => {});
     }
@@ -487,7 +469,6 @@ export class ChatAgent {
   private stopTranslations(): void {
     for (const id of this.translationSessions.values()) endTranslationSession(id);
     this.translationSessions.clear();
-    this.translationTurns.clear();
     for (const tabId of this.translatedTabs) {
       chrome.tabs.sendMessage(tabId, { kind: "translate_stop" }).catch(() => {
         /* 탭이 닫혔거나 이동함 — 멈출 대상이 없음 */
@@ -2062,7 +2043,6 @@ export class ChatAgent {
         style: settingsNow.translationStyle,
       });
       for (const tabId of translationTabs) this.translationSessions.set(tabId, translationSession);
-      for (const tabId of translationTabs) this.translationTurns.set(tabId, turn);
       execArgs = { ...(execArgs as object), session: translationSession };
     }
     const toolAbort = new AbortController();

@@ -158,7 +158,10 @@ interface PendingMove {
   popupWindowId: number | null;
   // 화면 상태를 보낸 새 팝업 연결(그 연결이 반영했다고 답하면 넘긴다 — 답 전에 끊기면 옮기기를 그만둔다).
   claimedBy: PanelLink | null;
+  // 옮기기를 시작할 때 번역을 멈췄는지(안내를 붙인다).
+  stoppedTranslation: boolean;
 }
+const TRANSLATION_STOPPED = { title: "번역을 멈췄습니다", message: "팝업 창으로 옮기면서 이 대화의 페이지 번역을 멈췄습니다. 필요하면 팝업에서 다시 시켜 주세요." };
 const moves = new Map<number, PendingMove>();
 const MOVE_BUSY_MESSAGE = "작업이 끝난 뒤 옮길 수 있습니다.";
 // 연결이 화면을 정한 순서(같은 화면에서는 가장 나중 연결만 요청을 받는다).
@@ -247,6 +250,7 @@ function cancelMove(m: PendingMove, message: string): void {
     m.from.moving = false;
     try {
       m.from.port.postMessage({ kind: "move_failed", conversationId: m.conversationId, message } satisfies BgToPanel);
+      if (m.stoppedTranslation) m.from.port.postMessage({ kind: "info", title: TRANSLATION_STOPPED.title, message: "옮기기를 시작하면서 이 대화의 페이지 번역을 멈췄습니다. 필요하면 다시 시켜 주세요." } satisfies BgToPanel);
     } catch {
       /* port closed */
     }
@@ -401,20 +405,6 @@ chrome.tabs.onDetached.addListener((tabId) => {
     if (l.surface()?.kind !== "popup") continue;
     l.agent()?.stopTranslationFor(tabId);
     if (l.agent()?.involvesTab(tabId)) l.breakBinding(TAB_MOVED.title, TAB_MOVED.message);
-  }
-});
-
-// 번역한 탭이 닫히거나 새 문서로 넘어가면(새로고침·이동) 그 탭은 이 대화의 번역 탭이 아니다(#349 — 번역 중이라 옮기지 못하는 일이
-// 남지 않게). 문서가 바뀐 경우는 그 탭을 지금 턴이 쓰고 있지 않을 때만 지운다(진행 중인 번역 요청이 그 탭이 다 뜨기를 기다리는 사이
-// 지우지 않게).
-chrome.tabs.onRemoved.addListener((tabId) => {
-  for (const l of panelLinks) l.agent()?.forgetTranslationTab(tabId);
-});
-chrome.webNavigation.onCommitted.addListener((d) => {
-  if (d.frameId !== 0) return;
-  for (const l of panelLinks) {
-    const a = l.agent();
-    if (a) a.forgetTranslationOnNavigation(d.tabId);
   }
 });
 
@@ -842,10 +832,12 @@ chrome.runtime.onConnect.addListener((port) => {
         const refuse = (message: string) => post({ kind: "move_failed", conversationId, message });
         if (W !== null && popupOfBrowser(W)) return refuse("이 창에 팝업 창이 이미 열려 있습니다. 팝업 창을 닫은 뒤 다시 눌러 주세요.");
         if (W === null || popupOpening(W) || moves.has(W)) return refuse("이 창에서는 팝업 창으로 옮길 수 없습니다.");
-        if (preparing > 0 || (agent && (!agent.idle() || agent.translating()))) return refuse(MOVE_BUSY_MESSAGE);
+        if (preparing > 0 || (agent && !agent.idle())) return refuse(MOVE_BUSY_MESSAGE);
         const snapshot = validSnapshot(msg.snapshot, conversationId);
         if (!snapshot) return refuse("화면 내용이 너무 커서 옮기지 못했습니다.");
-        const m: PendingMove = { conversationId, snapshot, browserWindowId: W, from: link, popupWindowId: null, claimedBy: null };
+        // 이 대화의 번역은 옮기기를 시작할 때 모두 멈춘다(#349 추가 결정 3 — 멈춤을 보내지 못해도 옮긴다).
+        const stoppedTranslation = !!agent && agent.stopAllTranslations();
+        const m: PendingMove = { conversationId, snapshot, browserWindowId: W, from: link, popupWindowId: null, claimedBy: null, stoppedTranslation };
         moves.set(W, m);
         link.moving = true;
         actionSeq += 1;
@@ -931,7 +923,7 @@ chrome.runtime.onConnect.addListener((port) => {
       agent?.breakBinding(title, message);
     },
     releaseAgent: (conversationId) => {
-      if (!agent || activeConversationId !== conversationId || !agent.idle() || agent.translating()) return null;
+      if (!agent || activeConversationId !== conversationId || !agent.idle()) return null;
       const a = agent;
       agent = null;
       activeConversationId = null;
@@ -946,6 +938,7 @@ chrome.runtime.onConnect.addListener((port) => {
       }
     },
     receiveMove: (m, moved) => {
+      if (m.stoppedTranslation) post({ kind: "info", title: TRANSLATION_STOPPED.title, message: TRANSLATION_STOPPED.message });
       if (moved) {
         agent = moved;
         activeConversationId = m.conversationId;

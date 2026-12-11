@@ -442,6 +442,31 @@ export default [
       }
     },
   },
+  {
+    name: "번역한 대화도 옮길 수 있고, 옮길 때 번역을 멈추며(그 뒤 바뀐 글자는 보내지 않음) 팝업에 안내한다",
+    pages: { "/tr": `<title>번역 시험</title><div id="out"></div><p id="p1">TRANSFIRST words for the page.</p>` },
+    async run(h) {
+      await setup(h, "auto");
+      try {
+        await h.turn([{ tool: "translate_page", args: { targetLang: "ko" } }, { text: "번역 시작" }], { path: "/tr", approve: true });
+        await waitUntil(async () => ((await h.tab.locator("#p1").innerText()) ?? "").includes("번역:"), { label: "번역됨" });
+        const { popup } = await moveToPopup(h);
+        await waitUntil(async () => (await popup.getByText("번역을 멈췄습니다").count()) > 0, { label: "팝업에 번역 멈춤 안내" });
+        // 멈춘 뒤 페이지에 새 글자가 생겨도 번역 요청을 보내지 않는다.
+        const before = await h.sw.evaluate(() => (globalThis.__translateReqs ?? []).length);
+        await h.tab.evaluate(() => {
+          const p = document.createElement("p");
+          p.textContent = "TRANSLATER words appended after move.";
+          document.body.append(p);
+        });
+        await sleep(2000);
+        const after = await h.sw.evaluate(() => (globalThis.__translateReqs ?? []).flatMap((r) => r.texts ?? []).filter((t) => t.includes("TRANSLATER")).length);
+        expect(after === 0, `옮긴 뒤 새 글자는 번역 요청에 없다(요청 ${before}개 이후)`);
+      } finally {
+        await cleanup(h);
+      }
+    },
+  },
 ];
 
 void Fail;
