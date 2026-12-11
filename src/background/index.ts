@@ -304,10 +304,18 @@ async function openPopupFromAction(windowId: number): Promise<void> {
   await uiWindowsReady;
   // 이 창의 대화를 옮기는 중이면 그 옮기기가 팝업을 연다.
   if (moves.has(windowId)) return;
-  await openPopupWindow(windowId, undefined, {
+  const { popupWindowId, created } = await openPopupWindow(windowId, undefined, {
     decideOwner: () => panelOwnsWindow(windowId),
     panelActiveNow: () => panelLinkActive(windowId),
   });
+  // 여는 사이 패널이 닫혀 소유가 풀렸으면(넘길 팝업이 아직 없어 놓쳤음) 패널 소유로 적힌 이 팝업을 다시 본다.
+  const b = created ? bindingOfPopup(popupWindowId) : null;
+  if (b && b.owner === "panel" && !panelOwnerDoc.has(windowId) && !panelLinkActive(windowId) && !moves.has(windowId)) {
+    if (!(await panelOwnsWindow(windowId))) {
+      const still = bindingOfPopup(popupWindowId);
+      if (still && still.owner === "panel" && !panelOwnerDoc.has(windowId) && !moves.has(windowId)) setPopupOwner(popupWindowId, "popup");
+    }
+  }
 }
 
 // 그 창에 대화를 맡은 패널 연결이 지금 있는지(동기).
@@ -389,7 +397,10 @@ onBindingChange((change) => {
     }
     for (const m of [...moves.values()]) if (m.popupWindowId === b.popupWindowId) cancelMove(m, "팝업 창이 닫혔습니다.");
   } else {
-    popupOwners.get(b.popupWindowId)?.breakBinding(BROWSER_CLOSED.title, BROWSER_CLOSED.message);
+    const owner = popupOwners.get(b.popupWindowId);
+    owner?.breakBinding(BROWSER_CLOSED.title, BROWSER_CLOSED.message);
+    // 묶인 창이 닫힌 팝업이 요청한 저장 카드 초안도 그만둔다.
+    if (owner) abortDrafts((owner.port.sender as { documentId?: string } | undefined)?.documentId);
   }
   for (const l of panelLinks) l.notifySurface();
 });
@@ -467,6 +478,26 @@ async function sidePanelWindow(documentId: string | undefined): Promise<number |
   openFromAction: (windowId: number) => openPopupFromAction(windowId),
   panelOwnsWindow: (windowId: number) => panelOwnsWindow(windowId),
 };
+
+// 저장 카드 초안 요청(#349): 요청한 패널 문서의 연결이 끝나면(팝업·패널 닫힘, 묶인 창 닫힘) 준비·모델 요청을 그만둔다.
+const draftAborts = new Map<string, Set<AbortController>>();
+function draftForDocument(sender: chrome.runtime.MessageSender, offerId: string): Promise<unknown> {
+  const doc = (sender as { documentId?: string }).documentId;
+  if (!doc) return draftLink(offerId);
+  const c = new AbortController();
+  const set = draftAborts.get(doc) ?? new Set<AbortController>();
+  set.add(c);
+  draftAborts.set(doc, set);
+  return draftLink(offerId, c.signal).finally(() => {
+    set.delete(c);
+    if (!set.size) draftAborts.delete(doc);
+  });
+}
+function abortDrafts(documentId: string | undefined): void {
+  if (!documentId) return;
+  for (const c of draftAborts.get(documentId) ?? []) c.abort();
+  draftAborts.delete(documentId);
+}
 
 // 대화 동작(화면이 대화를 맡을 때만 받는다, #349).
 const CONVERSATION_KINDS = new Set<PanelToBg["kind"]>([
@@ -970,6 +1001,8 @@ chrome.runtime.onConnect.addListener((port) => {
       disconnected = true;
       panelLinks.delete(link);
       chrome.storage.onChanged.removeListener(onStorage);
+      // 이 문서가 요청한 저장 카드 초안은 그만둔다(창을 닫은 뒤 페이지 글자를 모델로 보내지 않게).
+      abortDrafts((sender as { documentId?: string }).documentId);
       if (surface?.kind === "popup" && popupOwners.get(surface.popupWindowId) === link) popupOwners.delete(surface.popupWindowId);
       // 옮기는 중에 옛 패널의 연결이 끊김: 옮기기를 그만둔다(대화 객체는 아래에서 보관 — 같은 패널이 다시 붙으면 이어 쓴다).
       // 화면 상태를 받은 새 팝업이 반영했다고 답하기 전에 끊겨도 그만둔다(대화는 옛 패널에 그대로).
@@ -1077,7 +1110,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
                 .then(async (t) => ({ ...t, remembered: t.web ? await rememberedFor(t.url) : null }))
                 .catch(() => null)
             : m.kind === "saved_link_draft"
-              ? draftLink(String(p.offerId ?? ""))
+              ? draftForDocument(sender, String(p.offerId ?? ""))
               : m.kind === "saved_link_update"
                 ? updateLink(String(p.id ?? ""), { name: p.name, purpose: p.purpose, hints: p.hints }).then(() => listPages())
                 : m.kind === "saved_pages_delete"

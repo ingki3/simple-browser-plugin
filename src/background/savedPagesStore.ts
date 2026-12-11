@@ -319,7 +319,9 @@ const BUTTON_REFUSAL_TEXT: Record<OfferRefusal, string> = {
 // 파라미터 이름으로 정하지 않는다). 사용자 요청·모델의 답·페이지 글자를 함께 보내 이 페이지를 왜 열었는지에 맞게 정하게 한다.
 // 보내는 것은 이 턴에 모델이 이미 받았거나 볼 수 있던 것(탭 주소·제목·사용자 요청·답·화면 글자)이다. 주소에 결제·개인정보
 // 단서가 있으면 경로·제목·본문으로도 값이 샐 수 있어 초안을 묻지 않는다(사용자가 직접 정한다). 실패하면 null(모두 고정).
-export async function draftLink(offerId: string): Promise<LinkDraft | null> {
+// signal: 요청한 화면이 닫히면(#349 — 팝업·패널 연결 끝) 준비·요청을 그만둔다.
+export async function draftLink(offerId: string, signal?: AbortSignal): Promise<LinkDraft | null> {
+  if (signal?.aborted) return null;
   const offer = offers.get(offerId);
   if (!offer) throw new Error("저장 제안이 만료됐습니다. 다시 요청해 주세요.");
   const settings = await getSettings();
@@ -352,6 +354,10 @@ export async function draftLink(offerId: string): Promise<LinkDraft | null> {
   ].join("\n");
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), providerTimeout(provider, DRAFT_TIMEOUT_MS));
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener("abort", () => controller.abort(), { once: true });
+  }
   // 준비하는 사이 대상(제공자·키·모델·서버 주소)이 바뀌면 어느 쪽으로도 보내지 않는다(#193).
   const guard = beginTargetGuard(active, controller.signal);
   try {

@@ -477,17 +477,22 @@ export class ChatAgent {
 
   // 백그라운드 번역 배치와 동적 재번역 옵저버를 멈춘다. 멈추지 않으면 사용자가
   // 대화를 끝낸 뒤에도 페이지 변화(예: 메일함 갱신)마다 번역 요청이 계속 나간다.
+  // 멈춤은 그 탭의 이 대화 세션(또는 아직 탭에 묶기 전인 시작 중 세션)으로만 보낸다(#349 — 그 탭에서 다른 대화가 시작한 번역은
+  // 끊지 않는다. content는 세션이 같을 때만 멈춘다).
   private stopTranslations(): void {
-    if (this.startingTranslation) endTranslationSession(this.startingTranslation);
+    const starting = this.startingTranslation;
+    if (starting) endTranslationSession(starting);
     this.startingTranslation = null;
-    for (const id of this.translationSessions.values()) endTranslationSession(id);
-    this.translationSessions.clear();
+    for (const id of new Set(this.translationSessions.values())) endTranslationSession(id);
     for (const tabId of this.translatedTabs) {
-      chrome.tabs.sendMessage(tabId, { kind: "translate_stop" }).catch(() => {
+      const session = this.translationSessions.get(tabId) ?? starting;
+      if (!session) continue;
+      chrome.tabs.sendMessage(tabId, { kind: "translate_stop", session }).catch(() => {
         /* 탭이 닫혔거나 이동함 — 멈출 대상이 없음 */
       });
       debugLog("translate:stop", `tab ${tabId}`);
     }
+    this.translationSessions.clear();
     this.translatedTabs.clear();
   }
 
@@ -1507,6 +1512,8 @@ export class ChatAgent {
       if (this.isStale(turn)) return STALE;
       if ("error" in target) {
         logToolFail(toolName, target.error);
+        // 자동 로그인 미리보기가 준비한 기록은 버린다(이 호출은 끝난다).
+        if (toolName === "sign_in") discardSignIn(preview.signIn?.token);
         failCall(target.error, argsKey);
         return DONE;
       }
