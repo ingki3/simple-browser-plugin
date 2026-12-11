@@ -306,6 +306,8 @@ export type PanelToBg =
   // 그때의 화면 상태(말풍선·카드 상태·쓰던 글)를 보낸다 — 그 앞에 온 출력(턴 끝의 저장 카드 등)이 모두 반영된 뒤다.
   | { kind: "move_begin"; conversationId: string }
   | { kind: "move_snapshot"; conversationId: string; snapshot: unknown }
+  // 화면 상태를 보낼 수 없음(너무 큼·보내기 실패, #349): 옮기기를 그만둔다(대화는 이 화면에 그대로).
+  | { kind: "move_cancel"; conversationId: string }
   // 새 팝업 창이 옮겨 받은 화면 상태를 반영했다(#349 — 이 답을 받아야 대화를 넘긴다).
   | { kind: "handoff_ack" };
 

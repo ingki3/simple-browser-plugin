@@ -467,6 +467,32 @@ export default [
       }
     },
   },
+  {
+    name: "화면 상태가 너무 크면 옮기기를 그만두고 패널은 '옮기는 중'에 머물지 않으며 쓰던 글이 그대로다",
+    pages: { "/w1": W1_PAGE },
+    async run(h) {
+      await setup(h);
+      try {
+        await h.tab.goto(`${h.base}/w1`);
+        await h.tab.bringToFront();
+        // UTF-8 약 9MB(한글 300만 자) — 백그라운드 한도(8MB)를 넘는다.
+        await h.panel.locator("textarea.composer-input").evaluate((el) => {
+          const big = "가".repeat(3_000_000);
+          const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
+          setter.call(el, big);
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        await h.panel.click("button.open-window-btn");
+        await waitUntil(async () => (await h.panel.getByText("너무 커서 옮기지 못했습니다").count()) > 0, { timeoutMs: 10_000, label: "옮기지 못함 안내" });
+        expect((await bindings(h)).length === 0, "팝업을 열지 않음");
+        expect((await h.panel.locator(".surface-notice").count()) === 0, "옮기는 중에 머물지 않음");
+        expect((await h.panel.locator("textarea.composer-input").inputValue()).length === 3_000_000, "쓰던 글 그대로");
+        expect((await h.sw.evaluate(() => globalThis.__sbpPorts.handoffCount())) === 0, "옮기기 기록 없음");
+      } finally {
+        await cleanup(h);
+      }
+    },
+  },
 ];
 
 void Fail;

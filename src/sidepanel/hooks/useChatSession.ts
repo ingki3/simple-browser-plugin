@@ -3,6 +3,7 @@ import { PROVIDER_LINKS } from "@/lib/providerLinks";
 import { PORT_NAME, type BgToPanel, type PanelToBg, type ToolName } from "@/lib/messages";
 import { useChatStore, type ChatSnapshot } from "../state/chatStore";
 import { surfaceInfo, updateSurface } from "../surface";
+import { SNAPSHOT_MAX_BYTES } from "@/lib/uiSurface";
 import { acceptResume, disconnectDetail, heartbeatLate, LostNotice, resumeNeeded, type DropSnapshot } from "@/lib/panelLink";
 
 const HEARTBEAT_MS = 20_000;
@@ -115,10 +116,34 @@ export function useChatSession() {
         case "move_ready":
           // 백그라운드가 옮기기를 받아들였다(#349) — 그 앞의 출력은 모두 받았으니 지금 화면 상태를 보낸다.
           if (s.surfaceMode !== "moving" || msg.conversationId !== s.conversationId) return;
-          try {
-            portRef.current?.postMessage({ kind: "move_snapshot", conversationId: s.conversationId, snapshot: s.snapshot() } satisfies PanelToBg);
-          } catch {
-            /* 끊김 — 백그라운드가 옮기기를 그만둔다 */
+          {
+            const snapshot = s.snapshot();
+            // 보내기 전에 크기를 본다(Chrome 메시지 한도보다 훨씬 작은 백그라운드 한도 — UTF-8 바이트). 넘거나 보내지 못하면 작은 취소
+            // 메시지로 옮기기를 그만둬 이 화면이 "옮기는 중"에 머물지 않게 한다.
+            let bytes = Infinity;
+            try {
+              bytes = new TextEncoder().encode(JSON.stringify(snapshot)).length;
+            } catch {
+              bytes = Infinity;
+            }
+            const cancel = (why: string) => {
+              try {
+                portRef.current?.postMessage({ kind: "move_cancel", conversationId: s.conversationId } satisfies PanelToBg);
+              } catch {
+                /* 끊김 — 백그라운드가 연결 끊김으로 옮기기를 그만둔다 */
+              }
+              s.setSurfaceMode("normal");
+              s.addInfo("팝업 창으로 옮기지 못했습니다", why);
+            };
+            if (bytes > SNAPSHOT_MAX_BYTES) {
+              cancel("대화 내용이 너무 커서 옮기지 못했습니다. 새 대화로 시작하거나 그대로 사이드 패널에서 이어 가세요.");
+              return;
+            }
+            try {
+              portRef.current?.postMessage({ kind: "move_snapshot", conversationId: s.conversationId, snapshot } satisfies PanelToBg);
+            } catch (err) {
+              cancel(`화면 내용을 보내지 못했습니다(${err instanceof Error ? err.message : String(err)}).`);
+            }
           }
           return;
         case "move_done": {

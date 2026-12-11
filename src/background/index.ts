@@ -242,7 +242,8 @@ function releasePanelOwner(windowId: number, docKey: string): void {
 
 
 // 옮기기를 그만둔다(팝업을 열지 못함·팝업이 붙기 전에 닫힘·묶을 창이 닫힘). 대화는 옛 패널에 그대로 있다.
-function cancelMove(m: PendingMove, message: string): void {
+// quiet: 패널이 스스로 그만둔 경우(move_cancel — 패널이 이미 안내함) 패널에 다시 알리지 않는다.
+function cancelMove(m: PendingMove, message: string, opts: { quiet?: boolean } = {}): void {
   if (moves.get(m.browserWindowId) !== m) return;
   moves.delete(m.browserWindowId);
   debugLog("ui:move_failed", message, "warn");
@@ -250,7 +251,7 @@ function cancelMove(m: PendingMove, message: string): void {
   if (panelLinks.has(m.from)) {
     m.from.moving = false;
     try {
-      m.from.port.postMessage({ kind: "move_failed", conversationId: m.conversationId, message } satisfies BgToPanel);
+      if (!opts.quiet) m.from.port.postMessage({ kind: "move_failed", conversationId: m.conversationId, message } satisfies BgToPanel);
       if (m.stoppedTranslation) m.from.port.postMessage({ kind: "info", title: TRANSLATION_STOPPED.title, message: "옮기기를 시작하면서 이 대화의 페이지 번역을 멈췄습니다. 필요하면 다시 시켜 주세요." } satisfies BgToPanel);
     } catch {
       /* port closed */
@@ -892,6 +893,12 @@ chrome.runtime.onConnect.addListener((port) => {
         if (disconnected) return;
         if (msg.kind === "handoff_ack") finishMove(link);
         else if (msg.kind === "move_snapshot") handleSnapshot(msg);
+        else if (msg.kind === "move_cancel") {
+          // 패널이 화면 상태를 보낼 수 없어 그만둠(#349): 팝업을 열기 전의 옮기기만.
+          const W = surface && surface.kind !== "popup" ? surface.windowId : null;
+          const m = W !== null ? moves.get(W) : undefined;
+          if (m && m.from === link && !m.snapshot && m.conversationId === String(msg.conversationId)) cancelMove(m, "화면 내용을 보내지 못했습니다.", { quiet: true });
+        }
         else handle(msg);
       })
       .catch((err) => console.error("[panel message]", err));

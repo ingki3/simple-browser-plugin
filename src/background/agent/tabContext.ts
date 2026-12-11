@@ -52,6 +52,18 @@ export async function toolTabUrl(turnTab: TurnTab): Promise<string | undefined> 
   }
 }
 
+// 승인 판정용(#349): toolTabUrl과 같되 대상 확인에 실패하면 그 이유를 돌려준다. 실패를 "주소 없음"으로 바꾸지 않는다 — 부른 쪽은
+// 그 호출을 끝낸다(주소 없이 판정하면 직접 조작할 사이트 확인을 건너뛸 수 있다).
+export async function toolTabTarget(turnTab: TurnTab): Promise<{ url: string | undefined } | { error: string }> {
+  const current = await currentToolTab(turnTab);
+  if (!current) return { error: "error" in turnTab ? turnTab.error : "작업할 탭을 찾을 수 없습니다." };
+  try {
+    return { url: (await checkTargetTab(turnTab, current.tabId)).url };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 // requestTabId와 같되, 대상 확인을 통과한 그 탭 정보를 돌려준다(그 주소를 다시 읽지 않고 쓰려고, #349).
 export async function requestTab(getTurnTab: () => TurnTab): Promise<chrome.tabs.Tab | null> {
   const turnTab = getTurnTab();

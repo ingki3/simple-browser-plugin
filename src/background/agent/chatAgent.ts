@@ -39,7 +39,7 @@ import {
   repeatFailureNote,
   spinStopNote,
 } from "./prompts";
-import { fetchTabHeader, loadedPage, requestTab, toolTabUrl, turnTabOf } from "./tabContext";
+import { fetchTabHeader, loadedPage, requestTab, toolTabTarget, turnTabOf } from "./tabContext";
 import { answerSince, closeDanglingToolCalls, confirmRebases, lastAnswerText } from "./history";
 import { createReplyAccumulator } from "./streamReply";
 import { prepareRequest, type PreparedRequest } from "./requestPrep";
@@ -244,6 +244,8 @@ export class ChatAgent {
   private turnTabFor = -1;
   // 이 대화에서 translate_page를 실행한 탭. 중단·새 대화·패널 종료 시 번역을 멈춘다.
   private translatedTabs = new Set<number>();
+  // 번역 도구를 실행하는 중인 세션(#349 — 아직 탭에 묶이기 전). 그사이 멈추면 이 세션도 끝낸다.
+  private startingTranslation: string | null = null;
   // 실제 입력 클릭(0.2.0)의 디버거 상태. 턴이 끝나면 떼고, 새 대화면 새로 만든다(디버깅 취소 선택도 그때 풀린다).
   private inputSession = new InputSession();
 
@@ -476,6 +478,8 @@ export class ChatAgent {
   // 백그라운드 번역 배치와 동적 재번역 옵저버를 멈춘다. 멈추지 않으면 사용자가
   // 대화를 끝낸 뒤에도 페이지 변화(예: 메일함 갱신)마다 번역 요청이 계속 나간다.
   private stopTranslations(): void {
+    if (this.startingTranslation) endTranslationSession(this.startingTranslation);
+    this.startingTranslation = null;
     for (const id of this.translationSessions.values()) endTranslationSession(id);
     this.translationSessions.clear();
     for (const tabId of this.translatedTabs) {
@@ -1491,13 +1495,22 @@ export class ChatAgent {
     }
     let pageUrl: string | undefined;
     if (toolName === "click_element" || toolName === "fill_form_fields" || toolName === "sign_in") {
+      // 팝업 창을 따라가는 중이면 그 창의 주소로 사이트 경계를 본다(다른 사이트의 팝업은 이동과 같게 묻는다).
+      // 대상 확인(같은 대상 확인 — 확장 페이지·묶음 깨짐·따라가던 탭이 앞에 없음)에 실패하면 이 호출을 끝낸다(#349 — 주소 없이
+      // 판정하면 직접 조작할 사이트 확인을 건너뛰어, 사용자가 돌아와 승인한 일반 카드로 확장이 대신 누를 수 있다).
+      let target: { url: string | undefined } | { error: string };
       try {
-        // 팝업 창을 따라가는 중이면 그 창의 주소로 사이트 경계를 본다(다른 사이트의 팝업은 이동과 같게 묻는다).
-        pageUrl = await toolTabUrl(turnTab);
-      } catch {
-        pageUrl = undefined;
+        target = await toolTabTarget(turnTab);
+      } catch (err) {
+        target = { error: err instanceof Error ? err.message : String(err) };
       }
       if (this.isStale(turn)) return STALE;
+      if ("error" in target) {
+        logToolFail(toolName, target.error);
+        failCall(target.error, argsKey);
+        return DONE;
+      }
+      pageUrl = target.url;
     }
     // 턴 탭이 지금 내부 페이지(새 탭·설정)면 이동은 요청 글에 사용자가 적은 사이트·카드로 허락한 사이트 안에서만
     // 자동 실행한다(#54). 내부 페이지에는 페이지 글이 없어 숨긴 지시문이 끼어들 수 없다.
@@ -2034,11 +2047,6 @@ export class ChatAgent {
         return true;
       }
       for (const tabId of translationTabs) this.translatedTabs.add(tabId);
-      // 같은 탭의 앞 번역 세션은 끝낸다(새 번역이 대신한다 — 세션이 쌓여 다른 탭의 진행 중 세션을 밀어내지 않게).
-      for (const tabId of translationTabs) {
-        const old = this.translationSessions.get(tabId);
-        if (old) endTranslationSession(old);
-      }
       translationSession = beginTranslationSession({
         provider: this.provider,
         apiKey: this.apiKey ?? "",
@@ -2051,7 +2059,8 @@ export class ChatAgent {
         targetLang: String((execArgs as { targetLang?: unknown }).targetLang ?? ""),
         style: settingsNow.translationStyle,
       });
-      for (const tabId of translationTabs) this.translationSessions.set(tabId, translationSession);
+      // 세션은 번역 메시지를 실제로 보낸 탭에만 묶는다(onTranslateTab, #349). 보내기 전에 멈추면(abort) 이 값으로 세션을 끝낸다.
+      this.startingTranslation = translationSession;
       execArgs = { ...(execArgs as object), session: translationSession };
     }
     const toolAbort = new AbortController();
@@ -2075,12 +2084,17 @@ export class ChatAgent {
           ? {
               onTranslateTab: (tabId: number) => {
                 const session = translationSession as string;
+                // 같은 탭의 앞 번역 세션은 끝낸다(새 번역이 대신한다). 다른 탭이 같이 쓰던 세션이면 그 탭에는 남긴다.
+                const old = this.translationSessions.get(tabId);
                 this.translationSessions.set(tabId, session);
+                if (old && old !== session && ![...this.translationSessions.values()].includes(old)) endTranslationSession(old);
                 this.translatedTabs.add(tabId);
               },
             }
           : {}),
       });
+      // 보낸 뒤(또는 끝난 뒤)에는 세션이 보낸 탭에 묶였으니 "시작 중" 표시를 지운다.
+      if (this.startingTranslation === translationSession) this.startingTranslation = null;
       if (this.isStale(turn)) {
         this.reportAfterStop(callId, result.ok, result.summary);
         return false;
