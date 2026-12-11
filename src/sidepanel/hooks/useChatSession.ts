@@ -112,6 +112,15 @@ export function useChatSession() {
           }
           return;
         }
+        case "move_ready":
+          // 백그라운드가 옮기기를 받아들였다(#349) — 그 앞의 출력은 모두 받았으니 지금 화면 상태를 보낸다.
+          if (s.surfaceMode !== "moving" || msg.conversationId !== s.conversationId) return;
+          try {
+            portRef.current?.postMessage({ kind: "move_snapshot", conversationId: s.conversationId, snapshot: s.snapshot() } satisfies PanelToBg);
+          } catch {
+            /* 끊김 — 백그라운드가 옮기기를 그만둔다 */
+          }
+          return;
         case "move_done": {
           pendingSurface = null;
           pushPanelDebug("move:done");
@@ -568,7 +577,7 @@ export function useChatSession() {
     const port = portRef.current ?? ensureRef.current("즉석");
     try {
       if (!port) throw new Error("연결을 열지 못함");
-      port.postMessage({ kind: "move_begin", conversationId: s.conversationId, snapshot: s.snapshot() } satisfies PanelToBg);
+      port.postMessage({ kind: "move_begin", conversationId: s.conversationId } satisfies PanelToBg);
     } catch (err) {
       s.setSurfaceMode("normal");
       s.addInfo("팝업 창으로 옮기지 못했습니다", err instanceof Error ? err.message : String(err));

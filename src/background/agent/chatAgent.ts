@@ -2070,6 +2070,16 @@ export class ChatAgent {
         ...(grantRan && auth.grantImages ? { grantImages: auth.grantImages } : {}),
         inputSession: this.inputSession,
         timeoutScale: providerAdapter(this.provider).timeoutScale,
+        // 번역 메시지를 실제로 보낸 탭도 이 세션의 탭으로 둔다(따라가던 창이 닫혀 다른 탭에서 시작한 경우 포함, #349).
+        ...(translationSession
+          ? {
+              onTranslateTab: (tabId: number) => {
+                const session = translationSession as string;
+                this.translationSessions.set(tabId, session);
+                this.translatedTabs.add(tabId);
+              },
+            }
+          : {}),
       });
       if (this.isStale(turn)) {
         this.reportAfterStop(callId, result.ok, result.summary);

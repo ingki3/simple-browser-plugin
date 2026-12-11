@@ -440,6 +440,8 @@ export async function callContentTool<T = unknown>(
   trusted?: string,
   // 제한 시간 배수(#193 — 모델을 기다리는 도구를 로컬 서버로 돌릴 때).
   timeoutScale = 1,
+  // 메시지를 실제로 보내는 탭(#349 — 번역을 시작한 탭을 기록하려고). 보내기 직전에 부른다.
+  onTarget?: (tabId: number) => void,
 ): Promise<T> {
   const endCall = timeSpan(`tool:${toolName}`);
   const tabId = await resolveTurnTab(turnTab);
@@ -457,6 +459,7 @@ export async function callContentTool<T = unknown>(
     const documentId = await recheckTabPopup(turnTab, tabId);
     // 확인을 기다리는 사이 그 턴이 멈췄거나 묶음이 깨졌으면 보내지 않는다(#349 — 보내기 바로 앞, await 없이).
     if ("tabId" in turnTab && turnTab.broken) throw new Error(turnTab.broken);
+    onTarget?.(tabId);
     const res = (await withTimeout(
       chrome.tabs.sendMessage(tabId, msg, documentId ? { documentId } : { frameId: 0 }) as Promise<ContentResponse<T>>,
       timeoutMs,

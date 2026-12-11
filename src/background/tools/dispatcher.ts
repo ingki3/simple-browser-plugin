@@ -736,6 +736,8 @@ export interface ExecOptions {
   inputSession?: InputSession;
   // 이 대화 제공자의 제한 시간 배수(#193 — 로컬 서버는 2). 모델을 기다리는 content 도구(translate_page)의 제한에 곱한다.
   timeoutScale?: number;
+  // translate_page가 메시지를 실제로 보낸 탭(#349 — 대화가 번역한 탭을 기록해 옮기거나 탭이 옮겨질 때 멈춘다).
+  onTranslateTab?: (tabId: number) => void;
 }
 
 // 패널 결과 줄에 붙이는 클릭 수단(실제 입력 설정이 켜졌을 때 어느 쪽으로 눌렀는지 보이게).
@@ -1188,7 +1190,7 @@ async function runTool(
         inProgress?: boolean;
         perRoot?: Array<{ name: string; collected: number }>;
         totalCollected?: number;
-      }>(toolName, parsedArgs, callId, turnTab, undefined, opts.timeoutScale);
+      }>(toolName, parsedArgs, callId, turnTab, undefined, opts.timeoutScale, opts.onTranslateTab);
       const breakdown = data.perRoot?.length
         ? " [" +
           data.perRoot

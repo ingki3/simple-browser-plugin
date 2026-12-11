@@ -302,8 +302,10 @@ export type PanelToBg =
   | { kind: "resume_conversation"; conversationId: string; gen: number }
   // 화면 알림(#349): 연결마다 첫 메시지. windowId는 패널이 본 자기 창(사이드 패널에서 브라우저가 창을 알려 주지 못할 때만 쓴다).
   | { kind: "surface_hello"; windowId: number | null }
-  // 대화를 팝업 창으로 옮기기(#349 — 쉬는 대화만). 패널은 화면을 고정한 뒤 지금 화면 상태(말풍선·카드 상태·쓰던 글)를 함께 보낸다.
-  | { kind: "move_begin"; conversationId: string; snapshot: unknown }
+  // 대화를 팝업 창으로 옮기기(#349 — 쉬는 대화만). 패널은 화면을 고정한 뒤 move_begin을 보내고, 백그라운드가 받아들이면(move_ready)
+  // 그때의 화면 상태(말풍선·카드 상태·쓰던 글)를 보낸다 — 그 앞에 온 출력(턴 끝의 저장 카드 등)이 모두 반영된 뒤다.
+  | { kind: "move_begin"; conversationId: string }
+  | { kind: "move_snapshot"; conversationId: string; snapshot: unknown }
   // 새 팝업 창이 옮겨 받은 화면 상태를 반영했다(#349 — 이 답을 받아야 대화를 넘긴다).
   | { kind: "handoff_ack" };
 
@@ -320,7 +322,8 @@ export type BgToPanel =
   | { kind: "assistant_chunk"; text: string }
   // 화면 상태(#349): 이 화면이 지금 대화를 맡는지. role popup이면 browserWindowId는 묶인 창. reason: 맡지 않는 이유.
   | { kind: "surface_state"; active: boolean; role: "popup" | "sidepanel" | "tab"; browserWindowId: number | null; reason?: "popup_open" | "detached" | "unknown_window" | "other_owner" }
-  // 옮기기(#349): 옮겼다 / 옮기지 못했다(대화는 이 화면에 그대로).
+  // 옮기기(#349): 화면 상태를 보내도 된다 / 옮겼다 / 옮기지 못했다(대화는 이 화면에 그대로).
+  | { kind: "move_ready"; conversationId: string }
   | { kind: "move_done"; conversationId: string }
   | { kind: "move_failed"; conversationId: string; message: string }
   // 새 팝업 창이 받은 옮긴 화면 상태(lib/uiSurface.ts SurfaceSnapshot).

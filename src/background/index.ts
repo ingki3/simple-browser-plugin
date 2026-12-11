@@ -152,7 +152,8 @@ interface PanelLink {
 // (쉬는 중이라 출력이 없다). 팝업이 붙으면 그때 떼어 넘기고, 붙기 전에 팝업이 닫히면 옮기기를 취소한다(대화는 옛 패널에 남는다).
 interface PendingMove {
   conversationId: string;
-  snapshot: SurfaceSnapshot;
+  // 패널이 move_ready를 받은 뒤 보낸 화면 상태(받기 전에는 null — 그동안은 팝업을 열지 않는다).
+  snapshot: SurfaceSnapshot | null;
   browserWindowId: number;
   from: PanelLink;
   popupWindowId: number | null;
@@ -833,31 +834,41 @@ chrome.runtime.onConnect.addListener((port) => {
         if (W !== null && popupOfBrowser(W)) return refuse("이 창에 팝업 창이 이미 열려 있습니다. 팝업 창을 닫은 뒤 다시 눌러 주세요.");
         if (W === null || popupOpening(W) || moves.has(W)) return refuse("이 창에서는 팝업 창으로 옮길 수 없습니다.");
         if (preparing > 0 || (agent && !agent.idle())) return refuse(MOVE_BUSY_MESSAGE);
-        const snapshot = validSnapshot(msg.snapshot, conversationId);
-        if (!snapshot) return refuse("화면 내용이 너무 커서 옮기지 못했습니다.");
         // 이 대화의 번역은 옮기기를 시작할 때 모두 멈춘다(#349 추가 결정 3 — 멈춤을 보내지 못해도 옮긴다).
         const stoppedTranslation = !!agent && agent.stopAllTranslations();
-        const m: PendingMove = { conversationId, snapshot, browserWindowId: W, from: link, popupWindowId: null, claimedBy: null, stoppedTranslation };
+        const m: PendingMove = { conversationId, snapshot: null, browserWindowId: W, from: link, popupWindowId: null, claimedBy: null, stoppedTranslation };
         moves.set(W, m);
         link.moving = true;
         actionSeq += 1;
         debugLog("ui:move_begin", `브라우저 창 ${W}${agent ? "" : " · 대화 객체 없음"}`);
-        // 창을 만든 순간(등록·알림 전에) 기록에 창 id를 둔다 — 새 문서의 첫 연결이 등록 알림보다 먼저 와도 받게. 그 사이 그만둔
-        // 옮기기면 등록을 거절한다(늦게 뜬 창이 패널을 쉬게 하지 않게). 팝업은 넘겨받을 때까지 패널 소유로 적는다.
-        openPopupWindow(W, (id) => {
-          if (moves.get(W) !== m) return false;
-          m.popupWindowId = id;
-          return true;
-        }, { initialOwner: "panel" })
-          .then(({ popupWindowId, created }) => {
-            if (moves.get(W) !== m) return;
-            if (!created) return cancelMove(m, "이 브라우저 창에는 이미 팝업 창이 있습니다.");
-            tryClaim(popupWindowId);
-          })
-          .catch((err: unknown) => cancelMove(m, err instanceof Error ? err.message : String(err)));
+        // 화면 상태는 이 답을 받은 뒤 패널이 보낸다(그 앞에 이 포트로 간 출력은 패널에 모두 반영돼 있다 — 대화는 쉬는 중이라 이 뒤 출력은 없다).
+        post({ kind: "move_ready", conversationId });
         return;
       }
     }
+  };
+
+  // 옮기기 2단계(#349): 화면 상태를 받아 팝업을 연다. 옮기는 중인 이 연결에서만(대화 동작 검사 밖 — 이 연결은 이미 대화를 맡지 않는다).
+  const handleSnapshot = (msg: Extract<PanelToBg, { kind: "move_snapshot" }>): void => {
+    const W = surface && surface.kind !== "popup" ? surface.windowId : null;
+    const m = W !== null ? moves.get(W) : undefined;
+    if (W === null || !m || m.from !== link || m.snapshot || m.conversationId !== String(msg.conversationId)) return;
+    const snapshot = validSnapshot(msg.snapshot, m.conversationId);
+    if (!snapshot) return cancelMove(m, "화면 내용이 너무 커서 옮기지 못했습니다.");
+    m.snapshot = snapshot;
+    // 창을 만든 순간(등록·알림 전에) 기록에 창 id를 둔다 — 새 문서의 첫 연결이 등록 알림보다 먼저 와도 받게. 그 사이 그만둔
+    // 옮기기면 등록을 거절한다(늦게 뜬 창이 패널을 쉬게 하지 않게). 팝업은 넘겨받을 때까지 패널 소유로 적는다.
+    openPopupWindow(W, (id) => {
+      if (moves.get(W) !== m) return false;
+      m.popupWindowId = id;
+      return true;
+    }, { initialOwner: "panel" })
+      .then(({ popupWindowId, created }) => {
+        if (moves.get(W) !== m) return;
+        if (!created) return cancelMove(m, "이 브라우저 창에는 이미 팝업 창이 있습니다.");
+        tryClaim(popupWindowId);
+      })
+      .catch((err: unknown) => cancelMove(m, err instanceof Error ? err.message : String(err)));
   };
 
   // 포트 메시지는 화면이 정해질 때까지만 순서대로 기다린다(대화 처리 자체는 기다리지 않는다 — 승인이 앞 요청 뒤에 막히지 않게).
@@ -880,6 +891,7 @@ chrome.runtime.onConnect.addListener((port) => {
       .then(() => {
         if (disconnected) return;
         if (msg.kind === "handoff_ack") finishMove(link);
+        else if (msg.kind === "move_snapshot") handleSnapshot(msg);
         else handle(msg);
       })
       .catch((err) => console.error("[panel message]", err));
