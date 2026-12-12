@@ -416,7 +416,11 @@ export class ChatAgent {
     const busy = !this.idle();
     // 이미 실행 중인 도구가 들고 있는 턴 탭에도 깨짐을 적는다(보내기·재시도 직전에 본다).
     if ("tabId" in this.turnTab) this.turnTab.broken = BINDING_BROKEN_ERROR;
+    // 팝업 대화는 열려 있으므로 멈춤 버튼과 같게(#336) 실행 중이던 카카오 보내기의 결과 줄(이미 간 조각 수)을 남긴다.
+    const k = this.activeKakaoCall;
+    const stopped = k && k.turn === this.currentTurn ? k.callId : this.stoppedKakao;
     this.abort();
+    this.stoppedKakao = stopped;
     this.turnTab = { error: TAB_LEFT_WINDOW_ERROR };
     if (busy) this.send({ kind: "turn_stopped", title, message });
     return busy;
@@ -2097,7 +2101,11 @@ export class ChatAgent {
         const users = [...this.translationSessions].filter(([, sid]) => sid === old).map(([t]) => t);
         if (users.some((t) => !translationTabs.includes(t))) continue;
         endTranslationSession(old);
-        for (const t of users) this.translationSessions.delete(t);
+        // 끝낸 세션의 페이지 감시도 멈춘다(그 탭이 이번에 번역 메시지를 받지 않아도 바뀐 글을 끝난 세션으로 보내지 않게).
+        for (const t of users) {
+          this.translationSessions.delete(t);
+          chrome.tabs.sendMessage(t, { kind: "translate_stop", session: old }).catch(() => {});
+        }
       }
       translationSession = beginTranslationSession({
         provider: this.provider,

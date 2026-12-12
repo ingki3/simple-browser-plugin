@@ -177,19 +177,18 @@ async function assertTabPopupVisible(top: FollowedPopup, tab: chrome.tabs.Tab): 
 export async function recheckTabPopup(turnTab: TurnTab, tabId: number): Promise<string | null> {
   if ("error" in turnTab) return null;
   // 보내기·재시도 직전마다 같은 대상 확인(#349 — 기다리는 사이 확장 페이지로 바뀌었거나 묶음이 깨졌으면 보내지 않는다).
-  await checkTargetTab(turnTab, tabId).catch((err: unknown) => {
-    if (err instanceof Error && /No tab with id/i.test(err.message)) return null;
-    throw err;
-  });
+  // 탭을 읽지 못하면(닫힘) 여기서 끝낸다 — 오류 글로 면제하지 않는다.
   const top = turnTab.popups?.[turnTab.popups.length - 1];
-  if (!top || top.kind !== "tab" || top.tabId !== tabId) return null;
-  let tab: chrome.tabs.Tab;
-  try {
-    tab = await chrome.tabs.get(tabId);
-  } catch {
-    await pruneClosedPopups(turnTab);
-    throw new Error("따라가던 팝업 창이 방금 닫혔습니다. 다시 관측하세요.");
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab) {
+    if (top && top.tabId === tabId) {
+      await pruneClosedPopups(turnTab);
+      throw new Error("따라가던 팝업 창이 방금 닫혔습니다. 다시 관측하세요.");
+    }
+    throw new Error(TARGET_TAB_CLOSED_ERROR);
   }
+  await checkTargetTab(turnTab, tabId, tab);
+  if (!top || top.kind !== "tab" || top.tabId !== tabId) return null;
   const doc = await assertTabPopupVisible(top, tab);
   // 확인을 기다리는 사이 멈췄거나 묶음이 깨졌으면(#349) 부른 쪽이 보내지 않게 여기서 멈춘다.
   if (turnTab.broken) throw new Error(turnTab.broken);
@@ -223,6 +222,8 @@ export async function assertBinding(turnTab: TurnTab, tabId: number, known?: chr
   if (!tab || tab.windowId !== want) throw new Error(BINDING_BROKEN_ERROR);
   if (turnTab.broken) throw new Error(turnTab.broken);
 }
+
+export const TARGET_TAB_CLOSED_ERROR = "작업하던 탭이 닫혀 보내지 않았습니다. 화면을 다시 관측하세요.";
 
 export const BINDING_BROKEN_ERROR = "작업하던 탭이 팝업 창이 묶인 브라우저 창을 떠나 작업하지 않았습니다. 사용자에게 그 창에서 다시 요청해 달라고 안내하세요.";
 
