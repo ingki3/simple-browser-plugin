@@ -841,7 +841,11 @@ export async function continueRepeatTask(
       openedTabId = created.id;
       return created.id;
     },
-    closeTab: (tabId) => chrome.tabs.remove(tabId),
+    // 준비하는 사이 사용자가 다른 창으로 옮긴 탭은 사용자의 탭이라 닫지 않는다(#349).
+    closeTab: async (tabId) => {
+      if (movedAway) return;
+      await chrome.tabs.remove(tabId);
+    },
     // 탭을 준비하는 사이 작업을 지웠거나 상태가 바뀌었으면 시작하지 않는다.
     verify: async () => {
       await announce();

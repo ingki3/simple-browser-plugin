@@ -493,6 +493,62 @@ export default [
       }
     },
   },
+  {
+    name: "팝업 대화가 다른 탭을 읽는 사이 그 탭이 다른 창으로 옮겨지면 묶음이 깨져 멈추고, 그 탭의 글은 모델로 가지 않는다",
+    pages: { "/w1": W1_PAGE, "/other": `<title>다른 탭</title><main><p>OTHERSECRET 다른 탭 본문</p></main>` },
+    async run(h) {
+      await setup(h);
+      const other = await h.ctx.newPage();
+      const extra = [];
+      try {
+        await other.goto(`${h.base}/other`);
+        await h.tab.goto(`${h.base}/w1`);
+        await h.tab.bringToFront();
+        const { popup } = await moveToPopup(h);
+        // 본문 읽기 응답을 늦춰(시험용) 읽는 사이에 탭을 옮길 틈을 만든다.
+        await h.sw.evaluate(() => {
+          if (globalThis.__realSendMessage) return;
+          globalThis.__realSendMessage = chrome.tabs.sendMessage.bind(chrome.tabs);
+          chrome.tabs.sendMessage = async (tabId, msg, opts) => {
+            if (msg && msg.kind === "read_page_text") await new Promise((r) => setTimeout(r, 1500));
+            return globalThis.__realSendMessage(tabId, msg, opts);
+          };
+        });
+        await h.sw.evaluate(() => (globalThis.__modelReqs = []));
+        const otherUrl = other.url();
+        await h.turn([{ tool: "read_other_tabs", args: { purpose: "참고" } }, { text: "끝" }], {
+          panel: popup,
+          noReload: true,
+          onCard: async (c) => {
+            const box = c.locator("input[type=checkbox]").first();
+            if (!(await box.isChecked())) await box.check();
+            await c.locator(".btn-approve").click();
+            await sleep(400);
+            const w = await h.sw.evaluate(async (url) => {
+              const t = (await chrome.tabs.query({})).find((x) => x.url === url);
+              const win = await chrome.windows.create({ tabId: t.id, focused: false });
+              return win.id;
+            }, otherUrl);
+            extra.push(w);
+          },
+        });
+        await waitUntil(async () => (await popup.getByText("작업을 멈췄습니다").count()) > 0, { label: "묶음 깨짐 안내" });
+        await sleep(2000);
+        const sent = await h.sw.evaluate(() => JSON.stringify(globalThis.__modelReqs ?? []));
+        expect(!sent.includes("OTHERSECRET"), "옮겨진 탭의 글은 모델 요청에 없다");
+        expect(!!(await h.sw.evaluate(async (url) => (await chrome.tabs.query({})).find((x) => x.url === url), otherUrl)), "옮겨진 탭은 닫히지 않는다");
+      } finally {
+        await h.sw.evaluate(() => {
+          if (globalThis.__realSendMessage) {
+            chrome.tabs.sendMessage = globalThis.__realSendMessage;
+            globalThis.__realSendMessage = null;
+          }
+        });
+        await other.close().catch(() => {});
+        await cleanup(h, extra);
+      }
+    },
+  },
 ];
 
 void Fail;

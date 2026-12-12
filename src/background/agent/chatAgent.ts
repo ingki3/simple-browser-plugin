@@ -244,6 +244,10 @@ export class ChatAgent {
   private turnTabFor = -1;
   // 이 대화에서 translate_page를 실행한 탭. 중단·새 대화·패널 종료 시 번역을 멈춘다.
   private translatedTabs = new Set<number>();
+  // 이번 턴에 다른 탭 읽기 도구가 읽는(연) 탭(#349 — 팝업 대화의 묶음 감시가 이 탭의 창 이동도 본다). 턴이 시작하거나 멈추면 비운다.
+  private readingTabs = new Set<number>();
+  // 자동으로 붙이는 PDF 받기(#349 — 팝업을 닫는 등 턴을 멈추면 받기도 그만둔다).
+  private pdfFetch: AbortController | null = null;
   // 번역 도구를 실행하는 중인 세션(#349 — 아직 탭에 묶이기 전). 그사이 멈추면 이 세션도 끝낸다.
   private startingTranslation: string | null = null;
   // 실제 입력 클릭(0.2.0)의 디버거 상태. 턴이 끝나면 떼고, 새 대화면 새로 만든다(디버깅 취소 선택도 그때 풀린다).
@@ -364,6 +368,7 @@ export class ChatAgent {
   involvesTab(tabId: number): boolean {
     // 끝난 턴의 탭, 그리고 새 턴이 아직 탭을 정하기 전 남아 있는 앞 턴의 탭은 아니다(다음 턴은 시작할 때 창을 다시 본다).
     if (this.idle() || this.turnTabFor !== this.currentTurn) return false;
+    if (this.readingTabs.has(tabId)) return true;
     const t = this.turnTab;
     return "tabId" in t && (t.tabId === tabId || !!t.popups?.some((p) => p.tabId === tabId));
   }
@@ -452,6 +457,9 @@ export class ChatAgent {
   private cancelInFlight(): void {
     this.activeRequest?.abort();
     this.activeRequest = null;
+    this.pdfFetch?.abort();
+    this.pdfFetch = null;
+    this.readingTabs.clear();
     this.activeTool?.abort();
     this.activeTool = null;
     for (const resolve of this.pendingApprovals.values()) resolve(false);
@@ -804,7 +812,11 @@ export class ChatAgent {
       this.send({ kind: "status", text: "PDF 문서 불러오는 중…" });
       const endFetch = timeSpan("pdf:fetch");
       try {
-        const { data, bytes } = await fetchPdfAsBase64(pdfInfo.url);
+        const pdfAbort = new AbortController();
+        this.pdfFetch = pdfAbort;
+        const { data, bytes } = await fetchPdfAsBase64(pdfInfo.url, pdfAbort.signal).finally(() => {
+          if (this.pdfFetch === pdfAbort) this.pdfFetch = null;
+        });
         endFetch(`${Math.round(bytes / 1024)}KB`);
         // 첨부했다고 치는 것은 기록에 넣을 때(runUserTurn)다 — 그 전에 멈추면 다음에 다시 붙인다.
         attached.pdfUrl = pdfInfo.url;
@@ -2086,6 +2098,9 @@ export class ChatAgent {
         ...(grantRan && auth.grantImages ? { grantImages: auth.grantImages } : {}),
         inputSession: this.inputSession,
         timeoutScale: providerAdapter(this.provider).timeoutScale,
+        onReadTab: (tabId: number) => {
+          if (!this.isStale(turn)) this.readingTabs.add(tabId);
+        },
         // 번역 메시지를 실제로 보낸 탭도 이 세션의 탭으로 둔다(따라가던 창이 닫혀 다른 탭에서 시작한 경우 포함, #349).
         ...(translationSession
           ? {

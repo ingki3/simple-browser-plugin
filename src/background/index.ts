@@ -490,7 +490,8 @@ function draftForDocument(sender: chrome.runtime.MessageSender, offerId: string)
   draftAborts.set(doc, set);
   return draftLink(offerId, c.signal).finally(() => {
     set.delete(c);
-    if (!set.size) draftAborts.delete(doc);
+    // 그사이 같은 문서가 다시 연결해 새 기록을 만들었으면 그 기록은 지우지 않는다(옛 정리가 새 요청의 취소를 잃게 하지 않게).
+    if (!set.size && draftAborts.get(doc) === set) draftAborts.delete(doc);
   });
 }
 function abortDrafts(documentId: string | undefined): void {

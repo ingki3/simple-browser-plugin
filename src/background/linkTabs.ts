@@ -54,6 +54,8 @@ const ownership = new TabOwnership({
 
 // 사용자가 이 도구가 연 탭을 앞으로 가져오면 그 탭은 사용자의 탭이다(읽지도 닫지도 않음).
 chrome.tabs.onActivated.addListener(({ tabId }) => void ownership.noteActivated(tabId));
+// 이 도구가 연 탭을 사용자가 다른 창으로 옮기면 사용자의 탭이다(#349): 닫지 않고, 읽는 중이면 그 글을 쓰지 않는다(앞으로 가져온 것과 같게).
+chrome.tabs.onDetached.addListener((tabId) => void ownership.noteActivated(tabId));
 
 // 초기 청소: 서비스 워커가 죽어 남은 탭을 닫는다. 실행은 이 약속을 기다린 뒤 시작한다(청소가 새 실행의 탭을 닫지 않게).
 const ready: Promise<unknown> = ownership.cleanup().catch(() => {});
@@ -142,7 +144,7 @@ async function readText(tabId: number, documentId: string, expectUrl: string, si
   throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
 }
 
-function depsFor(turnTab: TurnTab): TabLinkDeps {
+function depsFor(turnTab: TurnTab, onReadTab?: (tabId: number) => void): TabLinkDeps {
   return {
     turnTab: async () => {
       const id = await resolveTurnTab(turnTab);
@@ -154,7 +156,11 @@ function depsFor(turnTab: TurnTab): TabLinkDeps {
       return { windowId: t.windowId, index: t.index };
     },
     // openerTabId는 주지 않는다(팝업 따라가기가 이 탭을 클릭으로 열린 팝업으로 잡지 않게).
-    create: ({ url, windowId, index }) => chrome.tabs.create({ url, active: false, windowId, index }),
+    create: async ({ url, windowId, index }) => {
+      const tab = await chrome.tabs.create({ url, active: false, windowId, index });
+      if (tab.id !== undefined) onReadTab?.(tab.id);
+      return tab;
+    },
     get: getTab,
     remove: (id) => chrome.tabs.remove(id),
     mute: async (id) => {
@@ -181,7 +187,8 @@ function holdWorker(): () => void {
   return () => clearInterval(timer);
 }
 
-export async function readChosenTabLinks(callId: string, signal?: AbortSignal): Promise<TabRead[]> {
+// onReadTab: 연 탭을 알린다(#349 — 팝업 대화는 그 탭이 다른 창으로 옮겨지면 묶음이 깨진 것으로 보고 멈춘다).
+export async function readChosenTabLinks(callId: string, signal?: AbortSignal, onReadTab?: (tabId: number) => void): Promise<TabRead[]> {
   const snap = snapshots.get(callId);
   const ids = chosen.get(callId) ?? [];
   discardTabLinkCall(callId);
@@ -191,7 +198,7 @@ export async function readChosenTabLinks(callId: string, signal?: AbortSignal): 
   try {
     return await runTabReads(
       picked.map((c) => c.open),
-      depsFor(snap.turnTab),
+      depsFor(snap.turnTab, onReadTab),
       ownership,
       ready,
       signal ?? new AbortController().signal,

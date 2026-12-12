@@ -123,7 +123,8 @@ type TabRead =
   | { title: string; origin: string; error: string };
 
 // 승인 직후: 고른 후보마다 조건 전체를 다시 확인하고, 그 문서에서만 본문을 읽는다.
-export async function readChosenTabs(callId: string, turnTab: TurnTab, signal?: AbortSignal): Promise<TabRead[]> {
+// onReadTab: 읽을 탭을 확인하기 전에 알린다(#349 — 팝업 대화는 읽는 동안 그 탭이 다른 창으로 옮겨지면 묶음이 깨진 것으로 보고 멈춘다).
+export async function readChosenTabs(callId: string, turnTab: TurnTab, signal?: AbortSignal, onReadTab?: (tabId: number) => void): Promise<TabRead[]> {
   const list = snapshots.get(callId) ?? [];
   const ids = chosen.get(callId) ?? [];
   discardCall(callId);
@@ -138,6 +139,7 @@ export async function readChosenTabs(callId: string, turnTab: TurnTab, signal?: 
     if (!snap) continue;
     const base = { title: snap.title, origin: originOf(snap.url) };
     if (signal?.aborted) throw new Error("사용자가 중단했습니다.");
+    onReadTab?.(snap.tabId);
     let tab: chrome.tabs.Tab;
     try {
       tab = await chrome.tabs.get(snap.tabId);

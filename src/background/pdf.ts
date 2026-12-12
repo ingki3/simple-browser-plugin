@@ -35,7 +35,8 @@ function arrayBufferToBase64(buf: ArrayBuffer): string {
   return btoa(parts.join(""));
 }
 
-export async function fetchPdfAsBase64(url: string): Promise<PdfPayload> {
+// signal: 턴을 멈추면(#349 — 팝업 닫힘 등) 받기를 그만둔다.
+export async function fetchPdfAsBase64(url: string, signal?: AbortSignal): Promise<PdfPayload> {
   let scheme = "";
   try {
     scheme = new URL(url).protocol;
@@ -59,7 +60,7 @@ export async function fetchPdfAsBase64(url: string): Promise<PdfPayload> {
 
   let res: Response;
   try {
-    res = await fetch(url, { credentials: "include" });
+    res = await fetch(url, { credentials: "include", ...(signal ? { signal } : {}) });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     throw new Error(
