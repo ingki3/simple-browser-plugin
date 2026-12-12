@@ -11,6 +11,24 @@ function beforeStreaming(msgs: ChatMessage[], item: ChatMessage): ChatMessage[] 
   return [...msgs, item];
 }
 
+// 저장 카드의 옮길 상태(#349). touched: 사용자가 직접 고친 칸(이름·용도·고정/자리 선택·자리 설명·비워도 됨) — 옮긴 뒤
+// "다시 채우기"가 고친 값을 덮지 않게 함께 간다.
+export interface OfferTouched {
+  name: boolean;
+  purpose: boolean;
+  params: boolean;
+  hints: string[];
+  optional: boolean;
+}
+export interface OfferCarry {
+  open: boolean;
+  draft: LinkDraft;
+  saved: boolean;
+  drafted: boolean;
+  drafting?: boolean;
+  touched?: OfferTouched;
+}
+
 export type ChatMessage =
   | { id: string; type: "user"; text: string }
   | {
@@ -37,6 +55,8 @@ export type ChatMessage =
       choices?: Array<{ id: string; label: string; sub: string }>;
       choiceLimit?: number;
       choiceDefaults?: string[];
+      // 사용자가 카드에서 고른 후보(#349 — 팝업 창으로 옮길 때 함께 간다). 없으면 choiceDefaults로 시작한다.
+      choicePicked?: string[];
       handoff?: boolean;
       // 작업 맡기기 카드(#123).
       task?: { request: string; plan: string; risks: string[] };
@@ -71,12 +91,50 @@ export type ChatMessage =
       autoDraft?: boolean;
       // 방문 기록 추천(#175)으로 만든 카드: 추천이 초안이라 이 값으로 채우고 초안을 다시 묻지 않는다.
       initialDraft?: LinkDraft;
+      // 카드의 지금 상태(#349 — 팝업 창으로 옮길 때 함께 가서 같은 상태로 다시 보인다. 옮겨 받은 카드는 초안을 자동으로 다시 묻지 않는다).
+      carry?: OfferCarry;
+      initialSaved?: boolean;
+      // 옮겨 받은 카드의 고친 값(#349). 상태의 시작값으로만 쓴다.
+      carriedDraft?: LinkDraft;
+      carriedTouched?: OfferTouched;
     }
   // detail: 원래 오류 문구(자세히), action: 다음 행동 버튼(#130).
   | { id: string; type: "error"; message: string; detail?: string; action?: "settings" | "usage"; usageUrl?: string }
   | { id: string; type: "info"; title: string; message: string };
 
+// 이 화면의 상태(#349). normal: 대화를 맡음 · connecting: 팝업 창이 화면 상태를 받기 전 · moving: 팝업 창으로 옮기는 중 ·
+// inactive: 다른 화면(팝업 창)이 맡음 또는 묶인 창 없음(reason). normal이 아니면 대화 동작을 보내지 않는다.
+export type SurfaceMode = "normal" | "connecting" | "moving" | "inactive";
+export type InactiveReason = "popup_open" | "detached" | "unknown_window" | "other_owner";
+
+// 팝업 창으로 옮기는 화면 상태(lib/uiSurface.ts SurfaceSnapshot과 같은 모양).
+export interface ChatSnapshot {
+  conversationId: string;
+  // 입력창에 쓰던 글(보내기 전).
+  composer?: string;
+  messages: ChatMessage[];
+  streaming: boolean;
+  statusText: string | null;
+  hopProgress: { used: number; limit: number } | null;
+}
+
 interface ChatState {
+  surfaceMode: SurfaceMode;
+  inactiveReason: InactiveReason | null;
+  setSurfaceMode: (mode: SurfaceMode, reason?: InactiveReason | null) => void;
+  snapshot: () => ChatSnapshot;
+  hydrate: (snap: ChatSnapshot) => void;
+  setChoicePicked: (callId: string, ids: string[]) => void;
+  // 화면에서 보낸 뒤 대화에 카드를 더할 응답을 기다리는 수(#349 — 이 페이지 기억 등. 기다리는 동안은 옮기지 않는다).
+  localPending: number;
+  // 음성 입력(녹음·받아쓰기) 중인지(#349 — 그동안은 옮기지 않는다).
+  voiceBusy: boolean;
+  setVoiceBusy: (busy: boolean) => void;
+  // 옮겨 받은 입력창 글(#349). n이 바뀌면 입력창이 이 글로 채운다.
+  composerSeed: { text: string; n: number } | null;
+  setComposerText: (text: string) => void;
+  bumpLocalPending: (d: 1 | -1) => void;
+  setOfferCarry: (id: string, carry: OfferCarry) => void;
   conversationId: string;
   messages: ChatMessage[];
   streaming: boolean;
@@ -129,9 +187,64 @@ function closeStreamingBubbles(msgs: ChatMessage[]): ChatMessage[] {
 }
 
 let msgCounter = 0;
-const mid = () => `m${++msgCounter}`;
+// 문서마다 다른 접두(#349 — 옮겨 받은 메시지의 id와 이 문서가 새로 만드는 id가 겹치지 않게).
+const DOC_PREFIX = crypto.randomUUID().slice(0, 8);
+const mid = () => `m${DOC_PREFIX}-${++msgCounter}`;
+// 저장 카드의 지금 상태(#349, 메시지 id → 펼침·고친 초안·저장함). 옮길 때만 읽는다.
+// 입력창의 지금 글(#349 — 옮길 때 snapshot이 읽는다. 다시 그리지 않으려고 상태 밖에 둔다).
+let composerText = "";
+const offerCarry = new Map<string, OfferCarry>();
 
-export const useChatStore = create<ChatState>((set) => ({
+export const useChatStore = create<ChatState>((set, get) => ({
+  surfaceMode: "normal",
+  inactiveReason: null,
+  localPending: 0,
+  voiceBusy: false,
+  setVoiceBusy: (busy) => set((s) => (s.voiceBusy === busy ? s : { ...s, voiceBusy: busy })),
+  composerSeed: null,
+  setComposerText: (text) => {
+    composerText = text;
+  },
+  bumpLocalPending: (d) => set((s) => ({ ...s, localPending: Math.max(0, s.localPending + d) })),
+  setSurfaceMode: (mode, reason = null) => set((s) => ({ ...s, surfaceMode: mode, inactiveReason: mode === "inactive" ? reason : null })),
+  snapshot: () => {
+    const s = get();
+    const messages = s.messages.map((m) => {
+      const carry = m.type === "page_offer" ? offerCarry.get(m.id) : undefined;
+      return carry && m.type === "page_offer" ? { ...m, carry } : m;
+    });
+    return { conversationId: s.conversationId, messages, streaming: s.streaming, statusText: s.statusText, hopProgress: s.hopProgress, composer: composerText };
+  },
+  hydrate: (snap) =>
+    set((s) => ({
+      ...s,
+      conversationId: snap.conversationId,
+      // 저장 카드는 앞 화면의 상태(펼침·고친 초안·저장함)로 다시 보이고, 앞 화면에서 이미 초안을 물었으면 자동으로 다시 묻지 않는다
+      // (다른 제공자로 다시 보내지 않게). 한 번도 묻지 않은 카드는 처음 펼칠 때 원래대로 묻는다.
+      messages: (Array.isArray(snap.messages) ? snap.messages : []).map((m) =>
+        m.type === "page_offer"
+          ? {
+              ...m,
+              // 받는 중이던 초안도 자동으로 다시 묻지 않는다(그 사이 제공자가 바뀌었을 수 있다 — 사용자가 "다시 채우기"로 고른다).
+              autoDraft: m.carry?.drafted || m.carry?.drafting ? false : m.autoDraft,
+              startOpen: m.carry ? m.carry.open : m.startOpen,
+              ...(m.carry ? { carriedDraft: m.carry.draft, initialSaved: m.carry.saved, ...(m.carry.touched ? { carriedTouched: m.carry.touched } : {}) } : {}),
+            }
+          : m,
+      ),
+      streaming: snap.streaming === true,
+      statusText: typeof snap.statusText === "string" ? snap.statusText : null,
+      hopProgress: snap.hopProgress ?? null,
+      composerSeed: typeof snap.composer === "string" && snap.composer ? { text: snap.composer, n: (s.composerSeed?.n ?? 0) + 1 } : s.composerSeed,
+    })),
+  // 화면 상태(메시지)에 넣지 않고 따로 둔다 — 카드가 다시 그려지며 또 적는 되먹임을 막는다(옮길 때 snapshot이 합친다).
+  setOfferCarry: (id, carry) => {
+    offerCarry.set(id, carry);
+  },
+  setChoicePicked: (callId, ids) =>
+    set((s) => ({
+      messages: s.messages.map((m) => (m.type === "tool_pending" && m.callId === callId ? { ...m, choicePicked: ids } : m)),
+    })),
   conversationId: crypto.randomUUID(),
   messages: [],
   streaming: false,
@@ -250,8 +363,10 @@ export const useChatStore = create<ChatState>((set) => ({
       return { ...s, messages: msgs, streaming: false, statusText: null };
     }),
 
+  // 옮긴 뒤의 화면(#349, inactive)에는 저장 카드를 더하지 않는다. 옮기는 중에 온 카드는 화면 상태에 들어가 함께 옮겨 간다
+  // (옮기는 중에는 카드가 초안을 묻지 않는다 — PageOfferCard).
   addPageOffer: (offer, opts) =>
-    set((s) => ({
+    set((s) => (s.surfaceMode === "inactive" ? s : {
       messages: beforeStreaming(s.messages, {
         id: mid(),
         type: "page_offer",
@@ -304,7 +419,9 @@ export const useChatStore = create<ChatState>((set) => ({
     })),
 
   reset: () =>
-    set((s) => ({
+    set((s) => {
+      offerCarry.clear();
+      return {
       conversationId: crypto.randomUUID(),
       messages: [],
       streaming: false,
@@ -313,7 +430,8 @@ export const useChatStore = create<ChatState>((set) => ({
       chatGrants: [],
       taskActive: false,
       debugEvents: s.debugEvents,
-    })),
+    };
+    }),
 
   pushDebugEvent: (ev) =>
     set((s) => {

@@ -171,6 +171,7 @@ export async function startHarness({ onWorker } = {}) {
       globalThis.__planHold = false;
       globalThis.__releasePlan = null;
       globalThis.__realWindowQuery = false;
+      globalThis.__realTabQuery = false;
       globalThis.__modelReqs = [];
       globalThis.__badToolIds = [];
       globalThis.__voiceReqs = [];
@@ -224,23 +225,23 @@ export async function startHarness({ onWorker } = {}) {
   // 한 턴: 탭을 path로 열고(noReload면 그대로) 단계 목록으로 모의 모델을 돌린다.
   // approve: 승인 카드가 뜨면 누른다(true) / 카드가 뜨면 거기서 멈춘다(false). onCard(card, n): 카드가 뜰 때 대신 할 일.
   // keepRunning: 카드에서 멈췄을 때 반환 전에 중단 버튼을 누르지 않는다(끊김 뒤 패널 정리를 시험할 때 — 기본은 누름).
-  async function turn(steps, { path = "/", server = 1, noReload = false, approve = false, onCard, maxWaitMs = 20_000, text = "시험", keepRunning = false } = {}) {
+  async function turn(steps, { path = "/", server = 1, noReload = false, approve = false, onCard, maxWaitMs = 20_000, text = "시험", keepRunning = false, panel: pn = panel } = {}) {
     if (!noReload) await tab.goto((server === 1 ? base : base2) + path);
     await tab.waitForTimeout(200);
     await sw.evaluate((s) => {
       globalThis.__steps = s;
       globalThis.__toolLog = [];
     }, steps);
-    const before = await panel.locator(".tool-pending:not(.resolved)").count();
-    await panel.fill("textarea.composer-input", text);
-    await panel.click("button.composer-btn.primary");
+    const before = await pn.locator(".tool-pending:not(.resolved)").count();
+    await pn.fill("textarea.composer-input", text);
+    await pn.click("button.composer-btn.primary");
     let cards = 0;
     const started = Date.now();
     let stoppedAtCard = false;
     let finished = false;
     while (Date.now() - started < maxWaitMs) {
-      await panel.waitForTimeout(200);
-      const pending = panel.locator(".tool-pending:not(.resolved)");
+      await pn.waitForTimeout(200);
+      const pending = pn.locator(".tool-pending:not(.resolved)");
       const n = await pending.count();
       if (n > before) {
         cards++;
@@ -250,10 +251,10 @@ export async function startHarness({ onWorker } = {}) {
           stoppedAtCard = true;
           break;
         }
-        await panel.waitForTimeout(300);
+        await pn.waitForTimeout(300);
         continue;
       }
-      if (!(await panel.locator("button.composer-btn.danger").count())) {
+      if (!(await pn.locator("button.composer-btn.danger").count())) {
         finished = true;
         break;
       }
@@ -262,9 +263,9 @@ export async function startHarness({ onWorker } = {}) {
     if (!finished && !stoppedAtCard) throw new Fail(`턴이 ${maxWaitMs}ms 안에 끝나지 않았습니다`);
     const tools = await sw.evaluate(() => globalThis.__toolLog);
     const out = await tab.locator("#out").innerText().catch(() => null);
-    if (!keepRunning && (await panel.locator("button.composer-btn.danger").count())) {
-      await panel.click("button.composer-btn.danger");
-      await panel.waitForTimeout(300);
+    if (!keepRunning && (await pn.locator("button.composer-btn.danger").count())) {
+      await pn.click("button.composer-btn.danger");
+      await pn.waitForTimeout(300);
     }
     return { cards, stoppedAtCard, tools, out, url: tab.url(), logs: [...logs] };
   }
@@ -351,6 +352,8 @@ export async function installMockModel(sw) {
     // 사이드 패널을 탭으로 띄워 시험하므로 "활성 탭"은 시험 페이지 탭(http, 패널이 아닌 것)으로 고정한다.
     const realQuery = chrome.tabs.query.bind(chrome.tabs);
     chrome.tabs.query = async (q) => {
+      // __realTabQuery(#349 팝업 창 시험): 대역 없이 실제 조회(어느 창의 탭을 골랐는지 그대로 본다).
+      if (globalThis.__realTabQuery) return realQuery(q);
       if (q && q.active && q.lastFocusedWindow) {
         const all = await realQuery({});
         return all.filter((t) => /^https?:/.test(t.url ?? ""));

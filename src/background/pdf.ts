@@ -8,11 +8,13 @@ export interface PdfTabInfo {
 export async function detectPdfAtTab(tabId: number): Promise<PdfTabInfo | null> {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   if (!tab?.url) return null;
-  const url = tab.url;
+  return pdfInfoOf(tab.url);
+}
 
+// 이미 읽은(대상 확인을 거친) 탭 주소로 PDF 여부를 정한다(#349 — 다시 조회하지 않게).
+export function pdfInfoOf(url: string): PdfTabInfo {
   if (/^chrome-extension:\/\/[a-z]+\/.*\.pdf/i.test(url)) return { isPdf: true, url };
   if (/\.pdf(\?|#|$)/i.test(url)) return { isPdf: true, url };
-
   return { isPdf: false, url };
 }
 
@@ -33,7 +35,8 @@ function arrayBufferToBase64(buf: ArrayBuffer): string {
   return btoa(parts.join(""));
 }
 
-export async function fetchPdfAsBase64(url: string): Promise<PdfPayload> {
+// signal: 턴을 멈추면(#349 — 팝업 닫힘 등) 받기를 그만둔다.
+export async function fetchPdfAsBase64(url: string, signal?: AbortSignal): Promise<PdfPayload> {
   let scheme = "";
   try {
     scheme = new URL(url).protocol;
@@ -57,7 +60,7 @@ export async function fetchPdfAsBase64(url: string): Promise<PdfPayload> {
 
   let res: Response;
   try {
-    res = await fetch(url, { credentials: "include" });
+    res = await fetch(url, { credentials: "include", ...(signal ? { signal } : {}) });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     throw new Error(

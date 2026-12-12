@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useChatStore } from "../state/chatStore";
 import { useVoiceInput } from "../hooks/useVoiceInput";
 import { useSettings } from "../hooks/useSettings";
@@ -62,11 +62,31 @@ export function Composer({ onSend, onAbort, needsKey, onOpenSettings }: Props) {
     },
   });
   const vs = voice.state;
+  // 음성 입력 중이면 팝업 창으로 옮기지 않게 알린다(#349).
+  useEffect(() => {
+    useChatStore.getState().setVoiceBusy(vs.phase === "starting" || vs.phase === "recording" || vs.phase === "transcribing");
+  }, [vs.phase]);
+  // 입력창 글을 옮기기용으로 적어 두고(#349), 옮겨 받은 글이 오면 채운다.
+  const composerSeed = useChatStore((s) => s.composerSeed);
+  useEffect(() => {
+    useChatStore.getState().setComposerText(value);
+  }, [value]);
+  useEffect(() => {
+    if (composerSeed) setValue(composerSeed.text);
+  }, [composerSeed]);
+  // 이 화면이 대화를 맡지 않게 되면(#349 — 팝업 창으로 옮김·다른 화면이 맡음) 녹음·받아쓰기를 버린다(숨긴 화면에서 보내지 않게).
+  const surfaceMode = useChatStore((s) => s.surfaceMode);
+  const cancelVoice = voice.cancel;
+  useEffect(() => {
+    if (surfaceMode === "moving" || surfaceMode === "inactive") cancelVoice();
+  }, [surfaceMode, cancelVoice]);
 
   const submit = () => {
     const v = value.trim();
     // 응답 중 Enter로 보내면 백그라운드에서 두 턴이 같은 대화 기록에 동시에 쓴다.
     if (!v || streaming) return;
+    // 이 화면이 아직 대화를 맡지 않으면(#349 — 팝업 창이 연결 중) 보내지도 지우지도 않는다.
+    if (useChatStore.getState().surfaceMode !== "normal") return;
     // 키가 없으면 보내지 않고 설정을 연다. 쓴 글은 지우지 않는다.
     if (needsKey) {
       onOpenSettings();

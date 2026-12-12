@@ -1730,3 +1730,32 @@ body,
 .recipe-delete {
   margin-left: 6px;
 }
+
+/* 팝업 창(#349): 이 화면이 대화를 맡지 않을 때의 안내. */
+.surface-notice {
+  margin: 24px 16px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--fg);
+}
+.surface-notice-title {
+  margin: 0 0 8px;
+  font-size: 15px;
+}
+.surface-notice-body {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--fg-muted);
+}
+.chat-view-holder {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.chat-view-holder[hidden] {
+  display: none;
+}

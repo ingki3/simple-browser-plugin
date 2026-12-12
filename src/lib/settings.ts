@@ -16,6 +16,7 @@ import {
   normalizeCsvMaxChars,
   normalizeMaxToolHops,
   isRunMode,
+  isToolbarOpens,
   type Settings,
   type SettingsPatch,
 } from "./messages.ts";
@@ -46,6 +47,7 @@ export const DEFAULT_SETTINGS: Settings = {
   remoteSites: [],
   loginSites: [],
   voiceInput: DEFAULT_VOICE_INPUT,
+  toolbarOpens: "sidepanel",
 };
 
 // 저장소에서 읽은 값(없거나 일부만 있거나 형식이 틀릴 수 있음)을 완전한 설정으로 정리한다.
@@ -82,6 +84,7 @@ export function normalizeSettings(raw: Partial<Settings> | null | undefined): Se
     remoteSites: normalizeManualSites(r.remoteSites),
     loginSites: normalizeLoginSites(r.loginSites),
     voiceInput: normalizeVoiceInput(r.voiceInput),
+    toolbarOpens: isToolbarOpens(r.toolbarOpens) ? r.toolbarOpens : DEFAULT_SETTINGS.toolbarOpens,
   };
 }
 
@@ -100,6 +103,7 @@ export function settingsForStorage(next: Settings): Settings {
     providerModels: stringFields(next.providerModels, ["openai", "gemini", "anthropic"]),
     localServer: normalizeLocalServer(next.localServer),
     voiceInput: normalizeVoiceInput(next.voiceInput),
+    toolbarOpens: isToolbarOpens(next.toolbarOpens) ? next.toolbarOpens : DEFAULT_SETTINGS.toolbarOpens,
   };
 }
 

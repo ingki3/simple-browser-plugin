@@ -76,3 +76,39 @@ export function answerSince(history: readonly OpenRouterMessage[], start: number
   }
   return "";
 }
+
+// 대화를 팝업 창으로 옮길 때(#349): 옮긴 뒤 요청은 system(팝업 안내)과 tools(다른 탭 읽기 두 도구 뺌)가 달라진다. 앞 응답의 서명된
+// 추론 블록을 그대로 돌려주면 제공자의 서명 검사와 맞지 않을 수 있어, 앞 assistant 응답의 추론을 모두 뺀다(Anthropic 안내: 가장
+// 오래된 것부터 또는 전부 빼고, 한 번 뺀 블록은 다시 넣지 않는다 — 기록에서 지우므로 다시 들어가지 않는다).
+// 빼는 것: Anthropic 원본 블록 배열(anthropic.content) 안의 thinking·redacted_thinking(빈 것 포함), 따로 실린 anthropic.thinking·
+// anthropic.redacted_thinking, OpenRouter의 reasoning.*(text·summary·encrypted — 위쪽 제공자로 서명과 함께 넘어간다), reasoning 글.
+// 남기는 것: 글·tool_use·tool 결과, 그 밖의 원본 항목. 새 배열을 돌려준다(입력은 바꾸지 않는다).
+const THINKING_BLOCK_TYPES = new Set(["thinking", "redacted_thinking"]);
+
+function isThinkingDetail(d: unknown): boolean {
+  const type = d && typeof d === "object" ? (d as { type?: unknown }).type : undefined;
+  if (typeof type !== "string") return false;
+  return type === "anthropic.thinking" || type === "anthropic.redacted_thinking" || type.startsWith("reasoning.");
+}
+
+export function withoutThinking(history: readonly OpenRouterMessage[]): OpenRouterMessage[] {
+  return history.map((m) => {
+    if (m.role !== "assistant") return m;
+    if (m.reasoning === undefined && m.reasoning_details === undefined) return m;
+    const { reasoning: _reasoning, reasoning_details: details, ...rest } = m;
+    const kept: unknown[] = [];
+    for (const d of details ?? []) {
+      if (isThinkingDetail(d)) continue;
+      const type = d && typeof d === "object" ? (d as { type?: unknown }).type : undefined;
+      const content = type === "anthropic.content" ? (d as { content?: unknown }).content : undefined;
+      if (Array.isArray(content)) {
+        const blocks = content.filter((b) => !(b && typeof b === "object" && THINKING_BLOCK_TYPES.has(String((b as { type?: unknown }).type))));
+        // 추론만 있던 응답이면 원본 항목을 버린다(어댑터가 글·tool_calls로 다시 만든다).
+        if (blocks.length) kept.push({ ...(d as object), content: blocks });
+        continue;
+      }
+      kept.push(d);
+    }
+    return kept.length ? { ...rest, reasoning_details: kept } : rest;
+  });
+}

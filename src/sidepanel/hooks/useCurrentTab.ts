@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { SETTINGS_KEY } from "@/lib/messages";
 import { SAVED_PAGES_KEY } from "@/lib/savedPages";
+import { onSurfaceWindowChange, surfaceInfo } from "../surface";
 
 export interface CurrentTab {
   windowId: number;
@@ -26,7 +27,10 @@ export function useCurrentTab(): { tab: CurrentTab | null; loadSeq: number } {
     const refresh = async () => {
       const mine = ++seq.current;
       try {
-        if (windowId.current === null) windowId.current = (await chrome.windows.getCurrent()).id ?? null;
+        // 팝업 창이면 묶인 브라우저 창, 아니면 이 패널의 창(#349 — 탭 패널을 다른 창으로 옮기면 백그라운드가 알려 준 새 창).
+        const fallback = surfaceInfo().browserWindowId ?? windowId.current ?? (await chrome.windows.getCurrent()).id ?? null;
+        // 기다리는 사이 백그라운드가 묶인 창을 알려 왔으면 그 값이 먼저다(늦게 끝난 조회가 덮지 않게).
+        windowId.current = surfaceInfo().browserWindowId ?? fallback;
         const wid = windowId.current;
         if (wid === null) throw new Error("no window");
         const res = (await chrome.runtime.sendMessage({ kind: "current_tab_info", windowId: wid })) as
@@ -51,12 +55,19 @@ export function useCurrentTab(): { tab: CurrentTab | null; loadSeq: number } {
     const onStorage = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
       if (area === "local" && (SAVED_PAGES_KEY in changes || SETTINGS_KEY in changes)) void refresh();
     };
+    // 이 화면의 창이 바뀌면(#349 — 탭 패널을 다른 창으로 옮김) 새 창의 탭으로 다시 읽는다. 그 전까지의 값은 버린다.
+    const offSurface = onSurfaceWindowChange(() => {
+      windowId.current = surfaceInfo().browserWindowId;
+      setTab(null);
+      void refresh();
+    });
     chrome.tabs.onActivated.addListener(onActivated);
     chrome.tabs.onUpdated.addListener(onUpdated);
     chrome.storage.onChanged.addListener(onStorage);
     void refresh();
     return () => {
       alive = false;
+      offSurface();
       chrome.tabs.onActivated.removeListener(onActivated);
       chrome.tabs.onUpdated.removeListener(onUpdated);
       chrome.storage.onChanged.removeListener(onStorage);

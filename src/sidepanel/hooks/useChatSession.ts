@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef } from "react";
 import { PROVIDER_LINKS } from "@/lib/providerLinks";
 import { PORT_NAME, type BgToPanel, type PanelToBg, type ToolName } from "@/lib/messages";
-import { useChatStore } from "../state/chatStore";
+import { useChatStore, type ChatSnapshot } from "../state/chatStore";
+import { surfaceInfo, updateSurface } from "../surface";
+import { setDraftSender } from "../draftChannel";
+import { SNAPSHOT_MAX_BYTES } from "@/lib/uiSurface";
 import { acceptResume, disconnectDetail, heartbeatLate, LostNotice, resumeNeeded, type DropSnapshot } from "@/lib/panelLink";
 
 const HEARTBEAT_MS = 20_000;
@@ -31,11 +34,39 @@ export function useChatSession() {
   };
   // 마지막으로 누른 페이지 제안 실행(#173). 늦게 온 시작·실패 알림이 다른 실행에 붙지 않게.
   const lastRunId = useRef("");
+  // 다시 연결한 뒤 앞 대화를 이어 쓸지 답을 기다리는 중인지(#349 — 그 답이 화면에 반영되기 전에는 옮기지 않는다).
+  const resumePending = useRef(false);
+  // 이 화면이 지금 대화를 맡는지(#349). 아니면(옮기는 중·다른 화면이 맡음) 대화 동작을 보내지도, 화면을 바꾸지도 않는다.
+  const canAct = () => useChatStore.getState().surfaceMode === "normal";
 
   useEffect(() => {
+    // 팝업 창은 백그라운드가 화면 상태(옮겨 받은 대화가 있으면 그 내용 먼저)를 알려 줄 때까지 대화 동작을 보내지 않는다(#349).
+    if (surfaceInfo().kind === "popup" && useChatStore.getState().surfaceMode === "normal") useChatStore.getState().setSurfaceMode("connecting");
     let alive = true;
     let heartbeat: ReturnType<typeof setInterval> | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    // 저장 카드 초안 요청(#349 — 대화 포트로). reqId → 답을 받을 함수. 연결이 끊기면 모두 null로 끝낸다.
+    const draftWaiters = new Map<string, (draft: unknown) => void>();
+    const endDrafts = () => {
+      for (const done of draftWaiters.values()) done(null);
+      draftWaiters.clear();
+    };
+    setDraftSender((offerId) => {
+      const port = portRef.current;
+      if (!port || useChatStore.getState().surfaceMode !== "normal") return Promise.resolve(null);
+      const reqId = crypto.randomUUID();
+      return new Promise((resolve) => {
+        draftWaiters.set(reqId, resolve);
+        try {
+          port.postMessage({ kind: "draft_request", reqId, offerId } satisfies PanelToBg);
+        } catch {
+          draftWaiters.delete(reqId);
+          resolve(null);
+        }
+      });
+    });
+    // 옮기는 중에 받은 화면 상태(#349). 옮기기가 되돌아오면(move_failed) 그때 반영한다.
+    let pendingSurface: Extract<BgToPanel, { kind: "surface_state" }> | null = null;
     // 연결 세대(#243): 연결마다 올리고, 옛 포트의 늦은 메시지·끊김은 무시한다.
     let gen = 0;
     let connectedOnce = false;
@@ -80,6 +111,112 @@ export function useChatSession() {
       const s = useChatStore.getState();
 
       switch (msg.kind) {
+        case "surface_state": {
+          // 화면 상태(#349). 옮기는 중이면 두었다가 옮기기 답(move_failed)에서 반영한다(move_done이면 쉬는 화면).
+          if (s.surfaceMode === "moving") {
+            pendingSurface = msg;
+            return;
+          }
+          pendingSurface = null;
+          updateSurface(msg.role, msg.browserWindowId);
+          if (msg.active) {
+            // 다른 화면(팝업)이 맡던 사이 이 패널의 대화는 끝났다 — 다시 맡으면 새 대화로 시작한다. 팝업 창 자신은 비우지 않는다
+            // (옮겨 받은 대화를 지우지 않게).
+            if (s.surfaceMode === "inactive" && surfaceInfo().kind !== "popup") {
+              lastRunId.current = "";
+              s.reset();
+              pushPanelDebug("surface:active", "다시 맡음 · 새 대화");
+            }
+            s.setSurfaceMode("normal");
+          } else {
+            if (s.surfaceMode !== "inactive") pushPanelDebug("surface:inactive", msg.reason ?? "");
+            s.setSurfaceMode("inactive", msg.reason ?? null);
+          }
+          return;
+        }
+        case "draft_result": {
+          const done = draftWaiters.get(msg.reqId);
+          draftWaiters.delete(msg.reqId);
+          done?.(msg.draft ?? null);
+          return;
+        }
+        case "move_ready":
+          // 백그라운드가 옮기기를 받아들였다(#349) — 그 앞의 출력은 모두 받았으니 지금 화면 상태를 보낸다.
+          if (s.surfaceMode !== "moving" || msg.conversationId !== s.conversationId) return;
+          {
+            const snapshot = s.snapshot();
+            // 보내기 전에 크기를 본다(Chrome 메시지 한도보다 훨씬 작은 백그라운드 한도 — UTF-8 바이트). 넘거나 보내지 못하면 작은 취소
+            // 메시지로 옮기기를 그만둬 이 화면이 "옮기는 중"에 머물지 않게 한다.
+            let bytes = Infinity;
+            try {
+              bytes = new TextEncoder().encode(JSON.stringify(snapshot)).length;
+            } catch {
+              bytes = Infinity;
+            }
+            const cancel = (why: string) => {
+              try {
+                portRef.current?.postMessage({ kind: "move_cancel", conversationId: s.conversationId } satisfies PanelToBg);
+              } catch {
+                /* 끊김 — 백그라운드가 연결 끊김으로 옮기기를 그만둔다 */
+              }
+              s.setSurfaceMode("normal");
+              s.addInfo("팝업 창으로 옮기지 못했습니다", why);
+            };
+            if (bytes > SNAPSHOT_MAX_BYTES) {
+              cancel("대화 내용이 너무 커서 옮기지 못했습니다. 새 대화로 시작하거나 그대로 사이드 패널에서 이어 가세요.");
+              return;
+            }
+            try {
+              portRef.current?.postMessage({ kind: "move_snapshot", conversationId: s.conversationId, snapshot } satisfies PanelToBg);
+            } catch (err) {
+              cancel(`화면 내용을 보내지 못했습니다(${err instanceof Error ? err.message : String(err)}).`);
+            }
+          }
+          return;
+        case "move_done": {
+          pendingSurface = null;
+          pushPanelDebug("move:done");
+          s.setSurfaceMode("inactive", "popup_open");
+          // Chrome 141 이상이면 사이드 패널을 닫는다(낮은 버전은 "팝업 창에서 사용 중"을 보인다).
+          const info = surfaceInfo();
+          const close = (chrome.sidePanel as unknown as { close?: (o: { windowId: number }) => Promise<void> }).close;
+          if (info.kind === "sidepanel" && info.selfWindowId !== null && typeof close === "function") {
+            close({ windowId: info.selfWindowId }).catch((err: unknown) => pushPanelDebug("move:panel_close_failed", err instanceof Error ? err.message : String(err), "warn"));
+          }
+          return;
+        }
+        case "move_failed":
+          if (s.surfaceMode === "moving") s.setSurfaceMode("normal");
+          pushPanelDebug("move:failed", msg.message, "warn");
+          // 대화는 이 화면에 그대로 있다(옮기기를 그만뒀을 뿐).
+          s.addInfo("팝업 창으로 옮기지 못했습니다", msg.message);
+          // 옮기는 사이 받은 화면 상태(다른 화면이 맡게 됨 등)를 이제 반영한다.
+          if (pendingSurface) {
+            const p = pendingSurface;
+            pendingSurface = null;
+            onMessage(p);
+          }
+          return;
+        case "handoff_snapshot": {
+          // 옮겨 받은 대화(#349 — 쉬는 대화의 말풍선·카드 상태·쓰던 글).
+          const snap = msg.snapshot as ChatSnapshot | null;
+          if (snap && typeof snap === "object" && typeof snap.conversationId === "string") {
+            s.hydrate(snap);
+            pushPanelDebug("move:received", `메시지 ${Array.isArray(snap.messages) ? snap.messages.length : 0}개`);
+            // 반영했다고 알린다(#349 — 백그라운드는 이 답을 받은 뒤에 대화를 넘기고 옛 패널을 끝낸다).
+            try {
+              portRef.current?.postMessage({ kind: "handoff_ack" } satisfies PanelToBg);
+            } catch {
+              /* 끊김 — 백그라운드가 옮기기를 그만두고 대화는 옛 패널에 남는다 */
+            }
+          }
+          return;
+        }
+        case "turn_stopped":
+          // 연결은 살아 있는데 백그라운드가 작업을 멈춤(#349): 응답 중 표시와 미결 카드를 닫고 안내한다.
+          s.dropLocal();
+          s.addInfo(msg.title, msg.message);
+          return;
         case "port_hello":
           // 워커가 다시 떴는지(진단만 — 안내는 resume 답으로 정한다).
           if (lastWorker === null || lastWorker === msg.workerRun) pushPanelDebug("worker:same", msg.workerRun);
@@ -87,8 +224,11 @@ export function useChatSession() {
           lastWorker = msg.workerRun;
           return;
         case "conversation_resume": {
+          // 이 연결의 답이면(대화가 그새 바뀌었어도) 기다림은 끝났다(#349 — 옮기기 막힘이 남지 않게).
+          if (msg.gen === gen) resumePending.current = false;
           if (!resumeAsked || !acceptResume(msg, { gen, conversationId: s.conversationId })) return;
           resumeAsked = null;
+          resumePending.current = false;
           const busy = droppedBusy;
           droppedBusy = false;
           if (msg.resumed) pushPanelDebug("conversation:resumed", `세대 ${msg.gen}`);
@@ -265,6 +405,12 @@ export function useChatSession() {
       const myGen = ++gen;
       portRef.current = port;
       connectedAt = Date.now();
+      // 연결마다 첫 메시지로 이 화면의 창을 알린다(#349 — 사이드 패널은 브라우저가 창을 알려 주지 못할 때만 이 값을 쓴다).
+      try {
+        port.postMessage({ kind: "surface_hello", windowId: surfaceInfo().selfWindowId } satisfies PanelToBg);
+      } catch {
+        /* port gone */
+      }
       pushPanelDebug("port:connect", `${reason} · 세대 ${myGen}`);
 
       port.onMessage.addListener((raw: unknown) => {
@@ -275,8 +421,11 @@ export function useChatSession() {
       port.onDisconnect.addListener(() => {
         if (myGen !== gen || portRef.current !== port) return;
         portRef.current = null;
+        endDrafts();
         clearHeartbeat();
         const s = useChatStore.getState();
+        // 옮기는 중에 끊기면 백그라운드가 옮기기를 멈춘다(화면 상태를 보내기 전이면 대화는 멈춤). 다시 연결한 뒤 화면 상태를 받는다.
+        if (s.surfaceMode === "moving") s.setSurfaceMode("normal");
         // 연결이 끊기면 백그라운드가 대화 허락(#53)·맡긴 작업(#123)을 지운다(대화 기록은 같은 워커에서 다시 붙으면 이을 수 있다, #243).
         s.setChatGrants([]);
         s.setTaskActive(false);
@@ -287,6 +436,7 @@ export function useChatSession() {
           droppedBusy = true;
         }
         resumeAsked = null;
+        resumePending.current = false;
         lastDrop = { conversationId: s.conversationId, hadConversation: s.messages.some((m) => m.type === "user") };
         const lastErr = chrome.runtime.lastError?.message;
         pushPanelDebug(
@@ -310,6 +460,7 @@ export function useChatSession() {
       lastDrop = null;
       if (connectedOnce && resumeNeeded(drop, s.conversationId)) {
         resumeAsked = { gen: myGen, conversationId: s.conversationId };
+        resumePending.current = true;
         try {
           port.postMessage({ kind: "resume_conversation", conversationId: s.conversationId, gen: myGen } satisfies PanelToBg);
         } catch {
@@ -326,6 +477,8 @@ export function useChatSession() {
     return () => {
       alive = false;
       gen += 1;
+      endDrafts();
+      setDraftSender(null);
       ensureRef.current = () => null;
       document.removeEventListener("visibilitychange", onVisibility);
       clearHeartbeat();
@@ -372,6 +525,7 @@ export function useChatSession() {
 
   // 페이지 제안 칩의 실행(#173): 요청 글은 백그라운드가 규칙에서 정한다(확인한 뒤 suggestion_started로 알려 준다).
   const runSuggestion = (rule: { id: string; version: number }, tab: { windowId: number; tabId: number; url: string }) => {
+    if (!canAct()) return;
     const { conversationId } = useChatStore.getState();
     const runId = crypto.randomUUID();
     lastRunId.current = runId;
@@ -380,6 +534,7 @@ export function useChatSession() {
   };
 
   const sendUser = (text: string) => {
+    if (!canAct()) return;
     // 직접 보낸 요청이 앞선 제안 실행을 대신한다(늦게 온 시작 알림을 붙이지 않는다).
     lastRunId.current = "";
     const { conversationId } = useChatStore.getState();
@@ -396,6 +551,7 @@ export function useChatSession() {
     allowUrlsThisChat = false,
     rememberLoginSite = false,
   ) => {
+    if (!canAct()) return;
     useChatStore.getState().resolveToolPending(callId, "approved");
     localDebug("approve_tool", `${callId}${allowLinksThisTurn ? " +links" : ""}${allowToolThisChat ? " +chat" : ""}${allowUrlsThisChat ? " +urls" : ""}`);
     send({
@@ -411,6 +567,7 @@ export function useChatSession() {
 
   // 이 대화의 허락을 취소한다. 표시는 바로 지우고, 백그라운드가 바뀐 목록을 다시 보낸다.
   const revokeChatGrant = (tool: ToolName) => {
+    if (!canAct()) return;
     const s = useChatStore.getState();
     s.setChatGrants(s.chatGrants.filter((g) => g.tool !== tool));
     localDebug("revoke_chat_grant", tool);
@@ -419,18 +576,21 @@ export function useChatSession() {
 
   // 맡긴 작업을 거둔다(#123). 표시는 바로 지우고, 백그라운드가 상태를 다시 보낸다.
   const revokeTask = () => {
+    if (!canAct()) return;
     useChatStore.getState().setTaskActive(false);
     localDebug("revoke_task");
     send({ kind: "revoke_task" });
   };
 
   const cancelTool = (callId: string) => {
+    if (!canAct()) return;
     useChatStore.getState().resolveToolPending(callId, "cancelled");
     localDebug("cancel_tool", callId);
     send({ kind: "cancel_tool", callId });
   };
 
   const abortStream = () => {
+    if (!canAct()) return;
     localDebug("abort_stream");
     send({ kind: "abort_stream" });
     useChatStore.getState().abortLocal();
@@ -438,6 +598,7 @@ export function useChatSession() {
 
   // 반복 작업의 "이어서 진행"(#138): 새 대화를 열고 백그라운드에 그 대화로 시작하게 한다. 요청 글은 백그라운드가 정한다.
   const continueRepeat = (taskId: string) => {
+    if (!canAct()) return;
     lastRunId.current = "";
     useChatStore.getState().reset();
     const { conversationId } = useChatStore.getState();
@@ -446,6 +607,8 @@ export function useChatSession() {
   };
 
   const resetConversation = () => {
+    if (!canAct()) return;
+    resumePending.current = false;
     // 새 대화에는 이전 대화의 제안 실행 알림을 붙이지 않는다.
     lastRunId.current = "";
     useChatStore.getState().reset();
@@ -453,5 +616,31 @@ export function useChatSession() {
     send({ kind: "reset_conversation", conversationId });
   };
 
-  return { sendUser, approveTool, cancelTool, abortStream, resetConversation, revokeChatGrant, revokeTask, continueRepeat, runSuggestion };
+  // 지금 대화를 팝업 창으로 옮긴다(#349 추가 결정 2 — 쉬는 대화만). 응답 중·승인 카드·처리 중인 동작이 있으면 옮기지 않는다
+  // (백그라운드도 다시 본다). 화면을 동기적으로 고정한 뒤(요청·승인을 보내지 않음) 지금 화면 상태와 함께 move_begin을 보낸다.
+  const moveToPopup = () => {
+    const s = useChatStore.getState();
+    if (s.surfaceMode !== "normal" || surfaceInfo().kind === "popup") return;
+    const openCard = s.messages.some((m) => (m.type === "tool_pending" || m.type === "hop_limit") && m.resolved === null);
+    // 연결이 없으면(다시 연결하는 중) 앞 대화를 이어 쓸지 아직 모른다 — 옮기지 않는다. 음성 입력 중이면 녹음을 잃지 않게 옮기지 않는다.
+    if (s.streaming || openCard || s.localPending > 0 || resumePending.current || !portRef.current || s.voiceBusy) {
+      s.addInfo("팝업 창으로 옮기지 못했습니다", "작업이 끝난 뒤 옮길 수 있습니다.");
+      return;
+    }
+    s.setSurfaceMode("moving");
+    localDebug("move:begin");
+    const port = portRef.current ?? ensureRef.current("즉석");
+    try {
+      if (!port) throw new Error("연결을 열지 못함");
+      port.postMessage({ kind: "move_begin", conversationId: s.conversationId } satisfies PanelToBg);
+    } catch (err) {
+      s.setSurfaceMode("normal");
+      s.addInfo("팝업 창으로 옮기지 못했습니다", err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  // 하네스용(#349): 옛 포트로 늦은 메시지를 보내는 시험(화면의 막기를 거치지 않고 지금 포트로 바로 보낸다).
+  (globalThis as { __sbpPanel?: unknown }).__sbpPanel = { post: (m: PanelToBg) => portRef.current?.postMessage(m) };
+
+  return { sendUser, approveTool, cancelTool, abortStream, resetConversation, revokeChatGrant, revokeTask, continueRepeat, runSuggestion, moveToPopup };
 }

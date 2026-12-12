@@ -39,8 +39,8 @@ import {
   repeatFailureNote,
   spinStopNote,
 } from "./prompts";
-import { fetchTabHeader, loadedPage, requestTabId, toolTabUrl, turnTabOf } from "./tabContext";
-import { answerSince, closeDanglingToolCalls, confirmRebases, lastAnswerText } from "./history";
+import { fetchTabHeader, loadedPage, requestTab, toolTabTarget, turnTabOf } from "./tabContext";
+import { answerSince, closeDanglingToolCalls, confirmRebases, lastAnswerText, withoutThinking } from "./history";
 import { createReplyAccumulator } from "./streamReply";
 import { prepareRequest, type PreparedRequest } from "./requestPrep";
 import { DONE, STALE, logToolFail, type RecordRun, type ToolCallContext } from "./toolCall";
@@ -60,11 +60,13 @@ import { prepareGrantImages } from "../tools/grantImages";
 import { applySettingsUpdate, getSettings, readFlags, setFlag } from "../storage";
 import { beginKeepalive, endKeepalive } from "../keepalive";
 import { debugLog, timeSpan } from "../debug";
-import { detectPdfAtTab, fetchPdfAsBase64 } from "../pdf";
+import { fetchPdfAsBase64, pdfInfoOf } from "../pdf";
 import {
   ContentError,
+  assertBinding,
   topDocumentId,
   captureTurnTab,
+  BINDING_BROKEN_ERROR,
   currentToolTab,
   inheritPopups,
   takeTabNote,
@@ -134,7 +136,13 @@ export interface AgentSink {
 // read_links_in_tabs(#293): 로그인된 탭으로 링크를 여는 것은 사용자가 링크를 누른 것과 같아 원격 요청으로는 하지 않는다(맡긴 뒤에도).
 // send_to_kakao(#310): 원격 요청이 사용자의 카카오톡으로 글을 내보내지 않게(텔레그램과 같다).
 const REMOTE_BLOCKED_TOOLS: ReadonlySet<ToolName> = new Set<ToolName>(["sign_in", "open_saved_link", "schedule_repeat_task", "remember_page", "send_to_telegram", "send_to_kakao", "read_links_in_tabs"]);
+// 팝업 창 대화에서 쓰지 않는 도구(#349 추가 결정 4): 다른 탭을 읽는 도구는 사이드 패널에서만. 모델에 주는 목록에서 빼고 실행 때도 거절한다.
+export const POPUP_BLOCKED_TOOLS: ReadonlySet<string> = new Set<string>(["read_other_tabs", "read_links_in_tabs"]);
+export const POPUP_TOOLS_NOTE =
+  "이 대화는 팝업 창에서 하고 있다. read_other_tabs와 read_links_in_tabs는 쓸 수 없다(도구 목록에도 없다). 위 지침이 이 도구를 부르라고 하는 경우(열어 둔 다른 탭 비교, 로그인된 탭으로 링크 읽기)에도 부르지 말고, 지금 탭에서 할 수 있는 방법으로 답하거나 그 일은 사이드 패널에서 할 수 있다고 안내한다.";
+export const POPUP_BLOCKED_MESSAGE = "이 기능은 사이드 패널에서 쓸 수 있습니다. 팝업 창 대화에서는 다른 탭을 읽지 않습니다. 지금 탭에서 할 수 있는 방법으로 답하세요.";
 const MAX_OTHER_TAB_READS_PER_TURN = 2;
+const TAB_LEFT_WINDOW_ERROR = "작업 탭이 팝업 창이 묶인 브라우저 창에 없어 작업하지 않았습니다. 그 창에서 작업할 탭을 앞에 띄운 뒤 다시 요청하세요.";
 
 // 턴 시작 옵션. tabId·site: 반복 작업의 이어서 진행(#138). expect: 페이지 제안 실행(#173) — 확인한 탭·주소·문서.
 export interface TurnExpect {
@@ -143,7 +151,9 @@ export interface TurnExpect {
   documentId: string;
 }
 // approver: 원격 대화의 승인 질문(#185). 요청마다 채널이 넘긴다(재사용하는 대화가 앞 요청의 연결·신호를 붙잡지 않게).
-type TurnOpts = { tabId?: number; site?: string; expect?: TurnExpect; approver?: RemoteApprover };
+// windowId: 팝업 창의 요청(#349) — 그 팝업이 묶인 브라우저 창. 턴의 탭은 이 창에서 정하고(tabId가 있으면 그 탭이 이 창에 있어야 한다),
+// 앞 턴의 따라가기를 이어 받은 뒤에도 원래 탭·탭 팝업이 이 창에 있어야 한다.
+type TurnOpts = { tabId?: number; site?: string; expect?: TurnExpect; approver?: RemoteApprover; windowId?: number };
 // buildUserContent가 제안 턴의 대상이 바뀐 것을 알릴 때.
 const EXPECT_MISMATCH = Symbol("expect_mismatch");
 
@@ -236,8 +246,16 @@ export class ChatAgent {
   private candidatesLoggedTurn = -1;
   private forceNewConversation = false;
   private turnTab: TurnTab = { error: "활성 탭을 찾을 수 없습니다." };
+  // this.turnTab을 정한 턴(#349 — 진행 중인 턴의 탭이 아직 정해지지 않았으면 옮기지 않는다).
+  private turnTabFor = -1;
   // 이 대화에서 translate_page를 실행한 탭. 중단·새 대화·패널 종료 시 번역을 멈춘다.
   private translatedTabs = new Set<number>();
+  // 이번 턴이 팝업 창의 요청인지(#349 추가 결정 4 — 다른 탭 읽기 도구는 팝업 대화에서 쓰지 않는다). 턴을 시작할 때 정한다.
+  private turnPopup = false;
+  // 자동으로 붙이는 PDF 받기(#349 — 팝업을 닫는 등 턴을 멈추면 받기도 그만둔다).
+  private pdfFetch: AbortController | null = null;
+  // 번역 도구를 실행하는 중인 세션(#349 — 아직 탭에 묶이기 전). 그사이 멈추면 이 세션도 끝낸다.
+  private startingTranslation: string | null = null;
   // 실제 입력 클릭(0.2.0)의 디버거 상태. 턴이 끝나면 떼고, 새 대화면 새로 만든다(디버깅 취소 선택도 그때 풀린다).
   private inputSession = new InputSession();
 
@@ -332,7 +350,89 @@ export class ChatAgent {
     this.clearRebases();
   }
 
+  // 턴 탭과 탭으로 따라가는 팝업이 그 브라우저 창에 있는지, 팝업 창(창 종류 popup)으로 따라가는 것은 따라가기 시작한 그 창에
+  // 그대로 있는지(#349 — 다른 창으로 옮겨졌으면 묶음이 깨짐).
+  private async tabsInWindow(turnTab: TurnTab, windowId: number): Promise<boolean> {
+    if (!("tabId" in turnTab)) return true;
+    const want: Array<[number, number, boolean]> = [
+      [turnTab.tabId, windowId, true],
+      ...(turnTab.popups ?? []).map((p): [number, number, boolean] => [p.tabId, p.kind === "tab" ? windowId : p.windowId, false]),
+    ];
+    for (const [id, win, original] of want) {
+      const tab = await chrome.tabs.get(id).catch(() => null);
+      // 이미 닫힌 따라가기 팝업은 도구가 다음에 걷어 낸다(창 불일치가 아님). 원래 탭이 없으면 실패.
+      if (!tab) {
+        if (original) return false;
+        continue;
+      }
+      if (tab.windowId !== win) return false;
+    }
+    return true;
+  }
+
+  // 지금 턴 탭(또는 따라가는 팝업)이 그 탭인지(#349 — 탭이 다른 창으로 옮겨졌을 때 이 대화가 쓰던 탭인지).
+  involvesTab(tabId: number): boolean {
+    // 끝난 턴의 탭, 그리고 새 턴이 아직 탭을 정하기 전 남아 있는 앞 턴의 탭은 아니다(다음 턴은 시작할 때 창을 다시 본다).
+    if (this.idle() || this.turnTabFor !== this.currentTurn) return false;
+    const t = this.turnTab;
+    return "tabId" in t && (t.tabId === tabId || !!t.popups?.some((p) => p.tabId === tabId));
+  }
+
+  // 옮기기(#349 추가 결정 3): 이 대화의 번역을 모두 멈춘다(세션을 끝내고 기록을 지우며, 번역한 탭에 멈춤을 보낸다 — 보내지 못해도
+  // 기다리지 않는다). 멈춘 번역이 있었으면 true.
+  // 멈춤은 이 대화가 기록한 (탭, 세션) 짝으로만 보낸다 — 그 탭에서 다른 대화가 새로 시작한 번역은 끊지 않는다.
+  stopAllTranslations(): boolean {
+    const had = this.translationSessions.size > 0;
+    for (const id of new Set(this.translationSessions.values())) endTranslationSession(id);
+    for (const [tabId, session] of this.translationSessions) {
+      chrome.tabs.sendMessage(tabId, { kind: "translate_stop", session }).catch(() => {
+        /* 탭이 닫혔거나 이동함 — 멈출 대상이 없음(옮기기는 막지 않는다) */
+      });
+      debugLog("translate:stop", `tab ${tabId} · 팝업 창으로 옮김`);
+    }
+    this.translationSessions.clear();
+    this.translatedTabs.clear();
+    return had;
+  }
+
+  // 번역 중인 탭이 다른 창으로 옮겨짐(#349): 그 탭의 번역 세션을 끝내고, 그 세션을 같이 쓰던 탭(원래 탭·따라간 탭)의 번역도 모두
+  // 멈춘다(옮긴 창에서 페이지 글자가 번역으로 나가지 않게). 진행 중인 턴은 그 탭을 쓰지 않으면 그대로 둔다.
+  stopTranslationFor(tabId: number): void {
+    const id = this.translationSessions.get(tabId);
+    if (id === undefined) return;
+    endTranslationSession(id);
+    for (const [t, sid] of [...this.translationSessions]) {
+      if (sid !== id) continue;
+      this.translationSessions.delete(t);
+      this.translatedTabs.delete(t);
+      chrome.tabs.sendMessage(t, { kind: "translate_stop", session: id }).catch(() => {});
+    }
+    debugLog("translate:stop", `tab ${tabId} · 다른 창으로 옮겨짐`);
+  }
+
+  // 묶음이 깨짐(#349 — 묶인 창 닫힘·작업 탭이 다른 창으로 옮겨짐·옮기다 넘침): 진행 중인 것을 멈추고 턴 탭·따라가기 상태를 버린다
+  // (다음 턴이 깨진 따라가기를 이어 받지 않게). 진행 중이었으면 화면에 turn_stopped(응답 중 표시·미결 카드 정리 + 안내)를 보낸다.
+  breakBinding(title: string, message: string): boolean {
+    const busy = !this.idle();
+    // 이미 실행 중인 도구가 들고 있는 턴 탭에도 깨짐을 적는다(보내기·재시도 직전에 본다).
+    if ("tabId" in this.turnTab) this.turnTab.broken = BINDING_BROKEN_ERROR;
+    // 팝업 대화는 열려 있으므로 멈춤 버튼과 같게(#336) 실행 중이던 카카오 보내기의 결과 줄(이미 간 조각 수)을 남긴다.
+    const k = this.activeKakaoCall;
+    const stopped = k && k.turn === this.currentTurn ? k.callId : this.stoppedKakao;
+    this.abort();
+    this.stoppedKakao = stopped;
+    this.turnTab = { error: TAB_LEFT_WINDOW_ERROR };
+    if (busy) this.send({ kind: "turn_stopped", title, message });
+    return busy;
+  }
+
   // 보관했던 대화를 새 패널 연결에 붙인다(#243). 패널 표시(허락·맡긴 작업)를 지운 상태와 맞춘다.
+  // 팝업 창으로 옮겨 받음(#349): 옮긴 뒤 요청은 system·tools가 달라지므로 앞 응답의 추론 블록을 모두 뺀다(서명 검사와 맞지 않게
+  // 되지 않게 — 기록에서 지워 다시 보내지 않는다). 옮기기는 쉬는 대화만 하므로 열린 도구 호출이 없다. 글·도구 호출·결과는 그대로.
+  dropThinkingForMove(): void {
+    this.history = withoutThinking(this.history);
+  }
+
   attachPort(port: AgentSink): void {
     this.port = port;
     this.sendChatGrants();
@@ -358,7 +458,10 @@ export class ChatAgent {
     this.stoppedKakao = stopped;
   }
 
-  abort(): void {
+  // hard: 연결이 끝나 멈춤(#349 — 패널 닫힘·같은 화면의 새 연결이 맡음). 이미 실행 중인 도구가 멈춘 뒤에 보내지 않게 턴 탭에 깨짐을 적는다.
+  abort(opts: { hard?: boolean } = {}): void {
+    // 팝업 창의 요청(#349): 이미 실행 중인 도구(페이지 로딩을 기다리는 입력 등)가 멈춘 뒤에 보내지 않게 그 턴 탭에 깨짐을 적는다.
+    if ("tabId" in this.turnTab && (opts.hard || this.turnTab.boundWindowId !== undefined)) this.turnTab.broken = BINDING_BROKEN_ERROR;
     this.stoppedKakao = null;
     this.currentTurn += 1;
     this.cancelInFlight();
@@ -369,6 +472,8 @@ export class ChatAgent {
   private cancelInFlight(): void {
     this.activeRequest?.abort();
     this.activeRequest = null;
+    this.pdfFetch?.abort();
+    this.pdfFetch = null;
     this.activeTool?.abort();
     this.activeTool = null;
     for (const resolve of this.pendingApprovals.values()) resolve(false);
@@ -394,15 +499,22 @@ export class ChatAgent {
 
   // 백그라운드 번역 배치와 동적 재번역 옵저버를 멈춘다. 멈추지 않으면 사용자가
   // 대화를 끝낸 뒤에도 페이지 변화(예: 메일함 갱신)마다 번역 요청이 계속 나간다.
+  // 멈춤은 그 탭의 이 대화 세션(또는 아직 탭에 묶기 전인 시작 중 세션)으로만 보낸다(#349 — 그 탭에서 다른 대화가 시작한 번역은
+  // 끊지 않는다. content는 세션이 같을 때만 멈춘다).
   private stopTranslations(): void {
-    for (const id of this.translationSessions.values()) endTranslationSession(id);
-    this.translationSessions.clear();
+    const starting = this.startingTranslation;
+    if (starting) endTranslationSession(starting);
+    this.startingTranslation = null;
+    for (const id of new Set(this.translationSessions.values())) endTranslationSession(id);
     for (const tabId of this.translatedTabs) {
-      chrome.tabs.sendMessage(tabId, { kind: "translate_stop" }).catch(() => {
+      const session = this.translationSessions.get(tabId) ?? starting;
+      if (!session) continue;
+      chrome.tabs.sendMessage(tabId, { kind: "translate_stop", session }).catch(() => {
         /* 탭이 닫혔거나 이동함 — 멈출 대상이 없음 */
       });
       debugLog("translate:stop", `tab ${tabId}`);
     }
+    this.translationSessions.clear();
     this.translatedTabs.clear();
   }
 
@@ -603,7 +715,9 @@ export class ChatAgent {
     return {
       apiKey: active.apiKey,
       model: active.model,
-      systemPrompt: composeSystemPrompt(settings.systemPrompt, { quickThinking: settings.quickThinking }),
+      // 팝업 창 대화(#349 추가 결정 4)는 다른 탭 읽기 도구를 쓸 수 없다 — 지침이 그 도구를 부르라는 경우에도 부르지 않게 덧붙인다.
+      systemPrompt:
+        composeSystemPrompt(settings.systemPrompt, { quickThinking: settings.quickThinking }) + (this.turnPopup ? `\n\n${POPUP_TOOLS_NOTE}` : ""),
     };
   }
 
@@ -684,10 +798,14 @@ export class ChatAgent {
     expect?: TurnExpect,
     attached: { pdfUrl: string | null } = { pdfUrl: null },
   ): Promise<string | OpenRouterContentPart[] | typeof EXPECT_MISMATCH> {
-    const pdfTabId = await requestTabId(() => this.turnTab);
+    // 이 문맥을 만드는 턴(#349 — 그사이 멈췄으면 PDF 받기를 시작하지 않는다).
+    const startTurn = this.currentTurn;
+    // PDF 여부와 모델에 넣을 주소는 같은 대상 확인을 통과한 그 탭 정보에서 정한다(#349 — 다시 읽지 않는다).
+    const pdfTab = await requestTab(() => this.turnTab);
+    const pdfTabId = pdfTab?.id ?? null;
     // 제안 턴: 따라가는 탭이 확인한 탭이어야 한다(팝업을 잇지 않으므로 같아야 정상).
     if (expect && pdfTabId !== expect.tabId) return EXPECT_MISMATCH;
-    const pdfInfo = pdfTabId !== null ? await detectPdfAtTab(pdfTabId) : null;
+    const pdfInfo = pdfTab?.url ? pdfInfoOf(pdfTab.url) : null;
     // 제안 턴: PDF를 받기 전에 확인한 주소·문서인지 본다(다른 페이지의 파일을 받지 않게).
     if (expect && (pdfInfo?.url !== expect.url || (await topDocumentId(expect.tabId)) !== expect.documentId)) return EXPECT_MISMATCH;
 
@@ -712,7 +830,16 @@ export class ChatAgent {
       this.send({ kind: "status", text: "PDF 문서 불러오는 중…" });
       const endFetch = timeSpan("pdf:fetch");
       try {
-        const { data, bytes } = await fetchPdfAsBase64(pdfInfo.url);
+        // 안내·가림 목록을 기다리는 사이 턴이 멈췄으면(팝업 닫힘 등) 받기를 시작하지 않는다(부른 쪽이 멈춘 턴으로 끝낸다).
+        if (this.currentTurn !== startTurn) {
+          endFetch("aborted");
+          return userText;
+        }
+        const pdfAbort = new AbortController();
+        this.pdfFetch = pdfAbort;
+        const { data, bytes } = await fetchPdfAsBase64(pdfInfo.url, pdfAbort.signal).finally(() => {
+          if (this.pdfFetch === pdfAbort) this.pdfFetch = null;
+        });
         endFetch(`${Math.round(bytes / 1024)}KB`);
         // 첨부했다고 치는 것은 기록에 넣을 때(runUserTurn)다 — 그 전에 멈추면 다음에 다시 붙인다.
         attached.pdfUrl = pdfInfo.url;
@@ -779,6 +906,7 @@ export class ChatAgent {
     // 멈춘 앞 요청의 카카오 보내기가 아직 안 끝났으면 그 결과 줄은 보이지 않는다(#336 — 이 요청의 답·결과 사이에 끼지 않게).
     this.stoppedKakao = null;
     const turn = ++this.currentTurn;
+    this.turnPopup = opts.windowId !== undefined;
     this.turnApprover = this.remote ? (opts.approver ?? null) : null;
     // 원격 대화의 작업 맡기기는 요청 하나 동안만(사용자가 진행을 보고 있지 않으므로 같은 대화의 다음 요청은 다시 묻는다).
     if (this.remote) this.withdrawTask();
@@ -802,9 +930,10 @@ export class ChatAgent {
     };
     const prevTurnTab = this.turnTab;
     // 이 턴의 탭은 기다리기 전에 지역 값으로 고정한다(다음 턴이 this.turnTab을 바꿔도 이 턴의 읽기 관찰을 정리할 수 있게).
-    const turnTab = opts.tabId !== undefined ? await turnTabOf(opts.tabId) : await captureTurnTab();
+    const turnTab = opts.tabId !== undefined ? await turnTabOf(opts.tabId) : await captureTurnTab(opts.windowId);
     if (quietStale()) return;
     this.turnTab = turnTab;
+    this.turnTabFor = turn;
     clearOfferedHints(turnTab);
     // 기록에 넣을 때 쓰는 가림 목록을 미리 읽어 둔다(서비스 워커가 다시 시작된 뒤 첫 결과도 가리게). 읽지 못하면 이 요청을
     // 보내지 않는다(가릴 값을 모른 채 페이지 글자를 보내지 않게).
@@ -821,6 +950,30 @@ export class ChatAgent {
     if (quietStale()) return;
     // 앞 턴에서 우리 클릭으로 열려 따라가던 팝업 창이 아직 열려 있으면 같은 탭에서 시작한 이번 턴도 그 창에서 이어 간다.
     if (!this.remote && !opts.expect && (await inheritPopups(prevTurnTab, turnTab))) debugLog("turn:popup", "앞 턴의 팝업 창을 이어 따라감");
+    // 팝업 창의 요청(#349): 원래 탭과 탭으로 따라가는 팝업이 묶인 창에 있어야 한다(반복·제안의 탭, 이어 받은 따라가기 포함).
+    // 아니면 묶음이 깨진 것으로 보고 따라가기 상태를 버린 뒤 모델 요청 없이 끝낸다.
+    // 탭을 정하지 못했으면(묶인 창이 닫힘 등) 모델 요청 없이 끝낸다.
+    if (opts.windowId !== undefined && "error" in turnTab) {
+      if (quietStale()) return;
+      debugLog("turn:tab", `fail · ${turnTab.error}`, "warn");
+      this.send({ kind: "error", message: turnTab.error });
+      this.send({ kind: "assistant_done" });
+      endTurn("fail");
+      endKeepalive();
+      return;
+    }
+    if (opts.windowId !== undefined && "tabId" in turnTab) turnTab.boundWindowId = opts.windowId;
+    if (opts.windowId !== undefined && "tabId" in turnTab && !(await this.tabsInWindow(turnTab, opts.windowId))) {
+      if (quietStale()) return;
+      this.turnTab = { error: TAB_LEFT_WINDOW_ERROR };
+      debugLog("turn:tab", "fail · 작업 탭이 팝업 창이 묶인 브라우저 창에 없음", "warn");
+      this.send({ kind: "error", message: TAB_LEFT_WINDOW_ERROR });
+      this.send({ kind: "assistant_done" });
+      endTurn("fail");
+      endKeepalive();
+      return;
+    }
+    if (quietStale()) return;
     if ("tabId" in turnTab) {
       debugLog("turn:tab", `tab ${turnTab.tabId}${turnTab.internal ? " (내부 페이지)" : ""}`);
     } else {
@@ -923,7 +1076,9 @@ export class ChatAgent {
           // 다 뜬 문서·주소를 고정하고, 제안을 만드는 사이 바뀌면 만들지 않는다. 제때 뜨지 않으면 제안하지 않는다.
           const page = await loadedPage(turnTab.tabId);
           if (page && !this.isStale(turn)) {
-            const res = await makeOfferResult(turnTab.tabId, startUrl, context, page.documentId, page.url).catch(() => null);
+            // 화면 글자를 보내기 직전마다 턴·묶음을 본다(#349 추가 결정 5 — 묶음이 깨진 뒤 새로 읽지 않는다).
+            const stillBound = () => assertBinding(turnTab, turnTab.tabId).then(() => !this.isStale(turn), () => false);
+            const res = await makeOfferResult(turnTab.tabId, startUrl, context, page.documentId, page.url, stillBound).catch(() => null);
             offer = res && "offer" in res ? res.offer : null;
           }
         }
@@ -1048,7 +1203,7 @@ export class ChatAgent {
         {
           model,
           messages: outgoing.value,
-          tools: availableTools().map((fn) => ({
+          tools: availableTools().filter((fn) => !(this.turnPopup && POPUP_BLOCKED_TOOLS.has(fn.name))).map((fn) => ({
             type: "function" as const,
             function: fn,
           })),
@@ -1280,6 +1435,13 @@ export class ChatAgent {
       return true;
     }
 
+    // 팝업 창 대화(#349 추가 결정 4·5): 다른 탭 읽기 도구는 실행하지 않는다(목록에서 뺐어도 모델이 부를 수 있다 — 구조로 거절).
+    // 이름을 확인한 직후, 인자 검사·반복 제한보다 먼저 고정 문구로 거절한다(인자는 지문으로만 기록).
+    if (this.turnPopup && POPUP_BLOCKED_TOOLS.has(toolName)) {
+      failCall(POPUP_BLOCKED_MESSAGE, fingerprint(fc.function.arguments ?? ""));
+      return true;
+    }
+
     let parsedArgs: unknown;
     try {
       // JSON 문법 오류 글에는 인자 원문 일부가 들어가므로 고정 문구로 바꾼다(#43, #334).
@@ -1383,13 +1545,24 @@ export class ChatAgent {
     }
     let pageUrl: string | undefined;
     if (toolName === "click_element" || toolName === "fill_form_fields" || toolName === "sign_in") {
+      // 팝업 창을 따라가는 중이면 그 창의 주소로 사이트 경계를 본다(다른 사이트의 팝업은 이동과 같게 묻는다).
+      // 대상 확인(같은 대상 확인 — 확장 페이지·묶음 깨짐·따라가던 탭이 앞에 없음)에 실패하면 이 호출을 끝낸다(#349 — 주소 없이
+      // 판정하면 직접 조작할 사이트 확인을 건너뛰어, 사용자가 돌아와 승인한 일반 카드로 확장이 대신 누를 수 있다).
+      let target: { url: string | undefined } | { error: string };
       try {
-        // 팝업 창을 따라가는 중이면 그 창의 주소로 사이트 경계를 본다(다른 사이트의 팝업은 이동과 같게 묻는다).
-        pageUrl = await toolTabUrl(turnTab);
-      } catch {
-        pageUrl = undefined;
+        target = await toolTabTarget(turnTab);
+      } catch (err) {
+        target = { error: err instanceof Error ? err.message : String(err) };
       }
       if (this.isStale(turn)) return STALE;
+      if ("error" in target) {
+        logToolFail(toolName, target.error);
+        // 자동 로그인 미리보기가 준비한 기록은 버린다(이 호출은 끝난다).
+        if (toolName === "sign_in") discardSignIn(preview.signIn?.token);
+        failCall(target.error, argsKey);
+        return DONE;
+      }
+      pageUrl = target.url;
     }
     // 턴 탭이 지금 내부 페이지(새 탭·설정)면 이동은 요청 글에 사용자가 적은 사이트·카드로 허락한 사이트 안에서만
     // 자동 실행한다(#54). 내부 페이지에는 페이지 글이 없어 숨긴 지시문이 끼어들 수 없다.
@@ -1926,10 +2099,19 @@ export class ChatAgent {
         return true;
       }
       for (const tabId of translationTabs) this.translatedTabs.add(tabId);
-      // 같은 탭의 앞 번역 세션은 끝낸다(새 번역이 대신한다 — 세션이 쌓여 다른 탭의 진행 중 세션을 밀어내지 않게).
+      // 같은 탭을 다시 번역하면 그 탭의 앞 세션을 새 세션보다 먼저 끝낸다(세션 한도에서 새 세션이 다른 탭의 세션을 밀어내지 않게).
+      // 이번 번역 대상이 아닌 탭도 함께 쓰는 세션은 그 탭을 위해 남긴다(보낸 뒤 onTranslateTab이 다시 정리한다).
       for (const tabId of translationTabs) {
         const old = this.translationSessions.get(tabId);
-        if (old) endTranslationSession(old);
+        if (!old) continue;
+        const users = [...this.translationSessions].filter(([, sid]) => sid === old).map(([t]) => t);
+        if (users.some((t) => !translationTabs.includes(t))) continue;
+        endTranslationSession(old);
+        // 끝낸 세션의 페이지 감시도 멈춘다(그 탭이 이번에 번역 메시지를 받지 않아도 바뀐 글을 끝난 세션으로 보내지 않게).
+        for (const t of users) {
+          this.translationSessions.delete(t);
+          chrome.tabs.sendMessage(t, { kind: "translate_stop", session: old }).catch(() => {});
+        }
       }
       translationSession = beginTranslationSession({
         provider: this.provider,
@@ -1943,7 +2125,8 @@ export class ChatAgent {
         targetLang: String((execArgs as { targetLang?: unknown }).targetLang ?? ""),
         style: settingsNow.translationStyle,
       });
-      for (const tabId of translationTabs) this.translationSessions.set(tabId, translationSession);
+      // 세션은 번역 메시지를 실제로 보낸 탭에만 묶는다(onTranslateTab, #349). 보내기 전에 멈추면(abort) 이 값으로 세션을 끝낸다.
+      this.startingTranslation = translationSession;
       execArgs = { ...(execArgs as object), session: translationSession };
     }
     const toolAbort = new AbortController();
@@ -1962,7 +2145,22 @@ export class ChatAgent {
         ...(grantRan && auth.grantImages ? { grantImages: auth.grantImages } : {}),
         inputSession: this.inputSession,
         timeoutScale: providerAdapter(this.provider).timeoutScale,
+        // 번역 메시지를 실제로 보낸 탭도 이 세션의 탭으로 둔다(따라가던 창이 닫혀 다른 탭에서 시작한 경우 포함, #349).
+        ...(translationSession
+          ? {
+              onTranslateTab: (tabId: number) => {
+                const session = translationSession as string;
+                // 같은 탭의 앞 번역 세션은 끝낸다(새 번역이 대신한다). 다른 탭이 같이 쓰던 세션이면 그 탭에는 남긴다.
+                const old = this.translationSessions.get(tabId);
+                this.translationSessions.set(tabId, session);
+                if (old && old !== session && ![...this.translationSessions.values()].includes(old)) endTranslationSession(old);
+                this.translatedTabs.add(tabId);
+              },
+            }
+          : {}),
       });
+      // 보낸 뒤(또는 끝난 뒤)에는 세션이 보낸 탭에 묶였으니 "시작 중" 표시를 지운다.
+      if (this.startingTranslation === translationSession) this.startingTranslation = null;
       if (this.isStale(turn)) {
         this.reportAfterStop(callId, result.ok, result.summary);
         return false;

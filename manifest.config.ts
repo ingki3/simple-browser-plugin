@@ -61,6 +61,8 @@ export default defineManifest({
     "webRequest",
     // 실제 입력 클릭(0.2.0, 설정에서 켤 때만 사용). Chrome은 debugger를 선택 권한(optional_permissions)으로 둘 수 없다.
     "debugger",
+    // 도우미 팝업 창(#349)의 기억한 위치를 모니터 작업 영역 안으로 맞춘다(창 정보만 읽음, 설치 경고 없음).
+    "system.display",
     // Google 연동을 넣어 빌드했을 때만 identity.
     ...GOOGLE.permissions,
   ],

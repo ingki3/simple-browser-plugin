@@ -75,9 +75,12 @@ async function topDocumentId(tabId: number): Promise<string | null> {
 
 // 확장을 다시 불러오기 전에 열려 있던 탭에는 content script가 없으므로, 그 문서에만 주입(documentIds로 고정 — 그 사이 문서가
 // 바뀌었으면 주입이 실패한다)한 뒤 잠깐씩 기다리며 다시 묻는다(기억하기 버튼은 대화 없이 누를 수 있어 주입된 적 없는 탭이 흔하다).
-async function screenText(tabId: number, documentId: string | null, url: string): Promise<string> {
+// stillBound: 보내기·주입 직전마다 부른다(#349 추가 결정 5 — 팝업 창이 묶인 창을 탭이 떠났으면 새로 읽지 않는다). false면 빈 글자.
+async function screenText(tabId: number, documentId: string | null, url: string, stillBound?: () => Promise<boolean>): Promise<string> {
   if (!documentId) return "";
+  const bound = async () => !stillBound || (await stillBound().catch(() => false));
   const send = async () => {
+    if (!(await bound())) return "";
     const res = (await withTimeout(
       chrome.tabs.sendMessage(tabId, { kind: "screen_text", expectUrl: url, max: MAX_CONTEXT_PAGE }, { documentId }),
       SCREEN_TEXT_TIMEOUT_MS,
@@ -91,6 +94,7 @@ async function screenText(tabId: number, documentId: string | null, url: string)
     if (!isMissingReceiver(err)) return "";
   }
   try {
+    if (!(await bound())) return "";
     debugLog("saved_link:inject_retry", String(tabId), "warn");
     await injectContentScriptInDocument(tabId, documentId);
     for (const delay of INJECT_READY_DELAYS_MS) {
@@ -135,7 +139,7 @@ export async function makeOffer(
 }
 
 // 저장 제안을 못 만든 이유(remember_page 도구가 고정 문구로 알린다).
-export type OfferRefusal = "disabled" | "tab_gone" | "incognito" | "same_page" | "not_web" | "secret" | "changed";
+export type OfferRefusal = "disabled" | "tab_gone" | "incognito" | "same_page" | "not_web" | "secret" | "changed" | "moved";
 
 export const OFFER_REFUSAL_TEXT: Record<OfferRefusal, string> = {
   disabled: "설정에서 '페이지 기억하기'가 꺼져 있어 기억할 수 없습니다. 사용자에게 설정에서 켜 달라고 안내하세요.",
@@ -145,16 +149,19 @@ export const OFFER_REFUSAL_TEXT: Record<OfferRefusal, string> = {
   not_web: "웹 주소(http·https)가 아닌 페이지는 기억할 수 없습니다.",
   secret: "주소나 제목에 자동 로그인으로 넣은 값이 보여 기억하지 않습니다.",
   changed: "확인하는 사이 페이지가 바뀌어 기억하지 않았습니다. 지금 페이지를 다시 확인한 뒤 요청하세요.",
+  moved: "기억하는 사이 작업 탭이 다른 창으로 옮겨져 기억하지 않았습니다.",
 };
 
 // expectDocumentId: 부르는 쪽이 이미 확인한 문서(remember_page — 따라가는 탭 검사, 기억하기 버튼). 지금 문서가 다르면 만들지 않는다.
 // expectUrl: 부르는 쪽이 확인한 주소(기억하기 버튼). 같은 문서 안에서 주소만 바뀐 경우(SPA 이동)도 만들지 않는다.
+// stillBound: 화면 글자를 보내기 직전마다 확인한다(#349 추가 결정 5 — 묶음이 깨졌으면 새로 읽지 않는다).
 export async function makeOfferResult(
   tabId: number,
   startUrl: string | null,
   context?: OfferContext,
   expectDocumentId?: string | null,
   expectUrl?: string,
+  stillBound?: () => Promise<boolean>,
 ): Promise<{ offer: PageOffer } | { reason: OfferRefusal }> {
   if (!(await getSettings()).rememberPages) return { reason: "disabled" };
   // 확인한 문서를 넘기기로 한 호출(null 포함)인데 문서를 확인하지 못했으면 만들지 않는다(문서 고정 검사가 꺼지지 않게).
@@ -195,7 +202,7 @@ export async function makeOfferResult(
   if (await containsSecret({ title: offer.title, url: offer.url })) return { reason: "secret" };
   // 페이지 글자는 지금(턴이 끝난 화면) 읽어 둔다. 카드를 늦게 열면 탭이 다른 화면일 수 있다.
   // 경고가 있는 주소는 초안을 묻지 않으므로 읽지 않는다.
-  const page = context && !offer.warning ? await screenText(tabId, documentId, url) : "";
+  const page = context && !offer.warning ? await screenText(tabId, documentId, url, stillBound) : "";
   // 화면 글자를 읽은 뒤에도 같은 문서·주소여야 한다(확인한 문서가 있을 때).
   if (expectDocumentId && (await topDocumentId(tabId)) !== expectDocumentId) return { reason: "changed" };
   if (expectUrl !== undefined) {
@@ -205,6 +212,8 @@ export async function makeOfferResult(
     );
     if (now !== expectUrl) return { reason: "changed" };
   }
+  // 마지막으로 탭이 아직 그 창에 있는지 본 뒤에 카드를 등록하고 한도를 정리한다(#349 — 옮겨져 버릴 카드가 기존 카드를 밀어내지 않게).
+  if (stillBound && !(await stillBound().catch(() => false))) return { reason: "moved" };
   offers.set(offer.offerId, offer);
   const titleFromUrl = !normalizeName(tab.title ?? "");
   contexts.set(offer.offerId, {
@@ -300,7 +309,10 @@ export async function rememberCurrentPage(
   const already = await rememberedFor(target.url);
   if (already) return { already };
   const expectDoc = await topDocumentId(target.tabId);
-  const res = await makeOfferResult(target.tabId, null, { query: "", answer: "" }, expectDoc, target.url).catch(() => ({ reason: "tab_gone" as const }));
+  // 화면 글자를 보내기 직전마다 탭이 아직 그 창에 있는지 본다(#349 추가 결정 5 — 옮겨진 탭에서 새로 읽지 않는다).
+  const stillBound = async () => (await chrome.tabs.get(target.tabId).catch(() => null))?.windowId === target.windowId;
+  const res = await makeOfferResult(target.tabId, null, { query: "", answer: "" }, expectDoc, target.url, stillBound).catch(() => ({ reason: "tab_gone" as const }));
+  // 화면 글자를 읽는 사이 그 탭이 다른 창으로 옮겨졌으면(#349) makeOfferResult가 카드를 등록하기 전에 "moved"로 거절한다.
   if ("reason" in res) return { refused: BUTTON_REFUSAL_TEXT[res.reason] };
   return res;
 }
@@ -313,13 +325,16 @@ const BUTTON_REFUSAL_TEXT: Record<OfferRefusal, string> = {
   not_web: "웹 주소(http·https)가 아닌 페이지는 기억할 수 없습니다.",
   secret: "주소나 제목에 자동 로그인으로 넣은 값이 보여 기억하지 않습니다.",
   changed: "확인하는 사이 페이지가 바뀌었습니다. 다시 누르세요.",
+  moved: "기억하는 사이 탭이 다른 창으로 옮겨졌습니다. 다시 누르세요.",
 };
 
 // 저장 카드의 초안: 이름·용도와 쿼리 값마다 고정·자리·빼기를 모델이 제안한다(어떤 값이 검색어인지는 뜻의 판단이라 코드가
 // 파라미터 이름으로 정하지 않는다). 사용자 요청·모델의 답·페이지 글자를 함께 보내 이 페이지를 왜 열었는지에 맞게 정하게 한다.
 // 보내는 것은 이 턴에 모델이 이미 받았거나 볼 수 있던 것(탭 주소·제목·사용자 요청·답·화면 글자)이다. 주소에 결제·개인정보
 // 단서가 있으면 경로·제목·본문으로도 값이 샐 수 있어 초안을 묻지 않는다(사용자가 직접 정한다). 실패하면 null(모두 고정).
-export async function draftLink(offerId: string): Promise<LinkDraft | null> {
+// signal: 요청한 화면이 닫히면(#349 — 팝업·패널 연결 끝) 준비·요청을 그만둔다.
+export async function draftLink(offerId: string, signal?: AbortSignal): Promise<LinkDraft | null> {
+  if (signal?.aborted) return null;
   const offer = offers.get(offerId);
   if (!offer) throw new Error("저장 제안이 만료됐습니다. 다시 요청해 주세요.");
   const settings = await getSettings();
@@ -352,6 +367,10 @@ export async function draftLink(offerId: string): Promise<LinkDraft | null> {
   ].join("\n");
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), providerTimeout(provider, DRAFT_TIMEOUT_MS));
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener("abort", () => controller.abort(), { once: true });
+  }
   // 준비하는 사이 대상(제공자·키·모델·서버 주소)이 바뀌면 어느 쪽으로도 보내지 않는다(#193).
   const guard = beginTargetGuard(active, controller.signal);
   try {
