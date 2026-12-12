@@ -137,6 +137,8 @@ export interface AgentSink {
 const REMOTE_BLOCKED_TOOLS: ReadonlySet<ToolName> = new Set<ToolName>(["sign_in", "open_saved_link", "schedule_repeat_task", "remember_page", "send_to_telegram", "send_to_kakao", "read_links_in_tabs"]);
 // 팝업 창 대화에서 쓰지 않는 도구(#349 추가 결정 4): 다른 탭을 읽는 도구는 사이드 패널에서만. 모델에 주는 목록에서 빼고 실행 때도 거절한다.
 export const POPUP_BLOCKED_TOOLS: ReadonlySet<string> = new Set<string>(["read_other_tabs", "read_links_in_tabs"]);
+export const POPUP_TOOLS_NOTE =
+  "이 대화는 팝업 창에서 하고 있다. read_other_tabs와 read_links_in_tabs는 쓸 수 없다(도구 목록에도 없다). 위 지침이 이 도구를 부르라고 하는 경우(열어 둔 다른 탭 비교, 로그인된 탭으로 링크 읽기)에도 부르지 말고, 지금 탭에서 할 수 있는 방법으로 답하거나 그 일은 사이드 패널에서 할 수 있다고 안내한다.";
 export const POPUP_BLOCKED_MESSAGE = "이 기능은 사이드 패널에서 쓸 수 있습니다. 팝업 창 대화에서는 다른 탭을 읽지 않습니다. 지금 탭에서 할 수 있는 방법으로 답하세요.";
 const MAX_OTHER_TAB_READS_PER_TURN = 2;
 const TAB_LEFT_WINDOW_ERROR = "작업 탭이 팝업 창이 묶인 브라우저 창에 없어 작업하지 않았습니다. 그 창에서 작업할 탭을 앞에 띄운 뒤 다시 요청하세요.";
@@ -702,7 +704,9 @@ export class ChatAgent {
     return {
       apiKey: active.apiKey,
       model: active.model,
-      systemPrompt: composeSystemPrompt(settings.systemPrompt, { quickThinking: settings.quickThinking }),
+      // 팝업 창 대화(#349 추가 결정 4)는 다른 탭 읽기 도구를 쓸 수 없다 — 지침이 그 도구를 부르라는 경우에도 부르지 않게 덧붙인다.
+      systemPrompt:
+        composeSystemPrompt(settings.systemPrompt, { quickThinking: settings.quickThinking }) + (this.turnPopup ? `\n\n${POPUP_TOOLS_NOTE}` : ""),
     };
   }
 

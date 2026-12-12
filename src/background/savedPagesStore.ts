@@ -302,6 +302,12 @@ export async function rememberCurrentPage(
   const expectDoc = await topDocumentId(target.tabId);
   const res = await makeOfferResult(target.tabId, null, { query: "", answer: "" }, expectDoc, target.url).catch(() => ({ reason: "tab_gone" as const }));
   if ("reason" in res) return { refused: BUTTON_REFUSAL_TEXT[res.reason] };
+  // 화면 글자를 읽는 사이 그 탭이 다른 창으로 옮겨졌으면(#349 — 팝업 창이 묶인 창을 떠남) 만든 카드를 버린다(옮긴 창의 글자로 초안을 묻지 않게).
+  const now = await chrome.tabs.get(target.tabId).catch(() => null);
+  if (!now || now.windowId !== target.windowId) {
+    offers.delete(res.offer.offerId);
+    return { refused: "기억하는 사이 탭이 다른 창으로 옮겨졌습니다. 다시 누르세요." };
+  }
   return res;
 }
 

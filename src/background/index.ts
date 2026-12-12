@@ -849,7 +849,8 @@ chrome.runtime.onConnect.addListener((port) => {
           .catch(() => null)
           .then((draft) => {
             drafts.delete(c);
-            if (!c.signal.aborted) post({ kind: "draft_result", reqId, draft });
+            // 멈춘 요청도 살아 있는 연결에는 빈 답을 보낸다(카드가 "채우는 중"에 머물지 않게). 끊긴 연결이면 post가 조용히 넘긴다.
+            post({ kind: "draft_result", reqId, draft: c.signal.aborted ? null : draft });
           });
         return;
       }

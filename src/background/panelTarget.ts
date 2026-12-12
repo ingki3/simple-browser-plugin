@@ -8,6 +8,8 @@ export interface PanelTab {
   url: string;
   // http(s) 페이지인지(기억하기·제안 대상).
   web: boolean;
+  // 찾은 브라우저 창(팝업 창이면 묶인 창, #349).
+  windowId: number;
 }
 
 export async function panelTarget(claimed: unknown): Promise<PanelTab> {
@@ -25,5 +27,5 @@ export async function panelTarget(claimed: unknown): Promise<PanelTab> {
   const [tab] = await chrome.tabs.query({ active: true, windowId });
   if (!tab?.id) throw new Error("이 창의 활성 탭을 찾을 수 없습니다.");
   const url = tab.url ?? "";
-  return { tabId: tab.id, url, web: /^https?:\/\//i.test(url) };
+  return { tabId: tab.id, url, web: /^https?:\/\//i.test(url), windowId };
 }
