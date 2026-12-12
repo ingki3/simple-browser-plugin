@@ -3,6 +3,7 @@ import { PROVIDER_LINKS } from "@/lib/providerLinks";
 import { PORT_NAME, type BgToPanel, type PanelToBg, type ToolName } from "@/lib/messages";
 import { useChatStore, type ChatSnapshot } from "../state/chatStore";
 import { surfaceInfo, updateSurface } from "../surface";
+import { setDraftSender } from "../draftChannel";
 import { SNAPSHOT_MAX_BYTES } from "@/lib/uiSurface";
 import { acceptResume, disconnectDetail, heartbeatLate, LostNotice, resumeNeeded, type DropSnapshot } from "@/lib/panelLink";
 
@@ -44,6 +45,26 @@ export function useChatSession() {
     let alive = true;
     let heartbeat: ReturnType<typeof setInterval> | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    // 저장 카드 초안 요청(#349 — 대화 포트로). reqId → 답을 받을 함수. 연결이 끊기면 모두 null로 끝낸다.
+    const draftWaiters = new Map<string, (draft: unknown) => void>();
+    const endDrafts = () => {
+      for (const done of draftWaiters.values()) done(null);
+      draftWaiters.clear();
+    };
+    setDraftSender((offerId) => {
+      const port = portRef.current;
+      if (!port || useChatStore.getState().surfaceMode !== "normal") return Promise.resolve(null);
+      const reqId = crypto.randomUUID();
+      return new Promise((resolve) => {
+        draftWaiters.set(reqId, resolve);
+        try {
+          port.postMessage({ kind: "draft_request", reqId, offerId } satisfies PanelToBg);
+        } catch {
+          draftWaiters.delete(reqId);
+          resolve(null);
+        }
+      });
+    });
     // 옮기는 중에 받은 화면 상태(#349). 옮기기가 되돌아오면(move_failed) 그때 반영한다.
     let pendingSurface: Extract<BgToPanel, { kind: "surface_state" }> | null = null;
     // 연결 세대(#243): 연결마다 올리고, 옛 포트의 늦은 메시지·끊김은 무시한다.
@@ -111,6 +132,12 @@ export function useChatSession() {
             if (s.surfaceMode !== "inactive") pushPanelDebug("surface:inactive", msg.reason ?? "");
             s.setSurfaceMode("inactive", msg.reason ?? null);
           }
+          return;
+        }
+        case "draft_result": {
+          const done = draftWaiters.get(msg.reqId);
+          draftWaiters.delete(msg.reqId);
+          done?.(msg.draft ?? null);
           return;
         }
         case "move_ready":
@@ -394,6 +421,7 @@ export function useChatSession() {
       port.onDisconnect.addListener(() => {
         if (myGen !== gen || portRef.current !== port) return;
         portRef.current = null;
+        endDrafts();
         clearHeartbeat();
         const s = useChatStore.getState();
         // 옮기는 중에 끊기면 백그라운드가 옮기기를 멈춘다(화면 상태를 보내기 전이면 대화는 멈춤). 다시 연결한 뒤 화면 상태를 받는다.
@@ -449,6 +477,8 @@ export function useChatSession() {
     return () => {
       alive = false;
       gen += 1;
+      endDrafts();
+      setDraftSender(null);
       ensureRef.current = () => null;
       document.removeEventListener("visibilitychange", onVisibility);
       clearHeartbeat();

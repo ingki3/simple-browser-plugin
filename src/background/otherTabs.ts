@@ -123,17 +123,11 @@ type TabRead =
   | { title: string; origin: string; error: string };
 
 // 승인 직후: 고른 후보마다 조건 전체를 다시 확인하고, 그 문서에서만 본문을 읽는다.
-// onReadTab: 읽을 탭을 확인하기 전에 알린다(#349 — 팝업 대화는 읽는 동안 그 탭이 다른 창으로 옮겨지면 묶음이 깨진 것으로 보고 멈춘다).
-export async function readChosenTabs(callId: string, turnTab: TurnTab, signal?: AbortSignal, onReadTab?: (tabId: number) => void): Promise<TabRead[]> {
+export async function readChosenTabs(callId: string, turnTab: TurnTab, signal?: AbortSignal): Promise<TabRead[]> {
   const list = snapshots.get(callId) ?? [];
   const ids = chosen.get(callId) ?? [];
   discardCall(callId);
   if (!ids.length) throw new Error("사용자가 읽을 탭을 고르지 않았습니다.");
-  // 고른 탭 모두를 첫 기다림 전에 알린다(#349 — 앞 탭을 읽는 사이 뒤 탭이 옮겨져도 묶음 감시가 본다).
-  for (const id of ids) {
-    const snap = list.find((s) => s.choiceId === id);
-    if (snap) onReadTab?.(snap.tabId);
-  }
   if (!("tabId" in turnTab)) throw new Error(turnTab.error);
   const self = await selfTabId(turnTab);
   const turn = await chrome.tabs.get(turnTab.tabId);

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { makeTemplate, MAX_PURPOSE, MAX_SLOT_KEY, normalizeSlotKey, templateText, type ParamChoice } from "@/lib/savedPages";
 import { useChatStore, type ChatMessage } from "../state/chatStore";
+import { requestDraft as askDraft } from "../draftChannel";
 import { useSettings } from "../hooks/useSettings";
 
 type Props = Extract<ChatMessage, { type: "page_offer" }>;
@@ -90,10 +91,8 @@ export function PageOfferCard({ id, offer, startOpen, autoDraft = true, initialD
     // 초안을 받는 동안은 팝업 창으로 옮기지 않는다(#349 — 응답이 옛 화면에만 닿아 잃지 않게).
     useChatStore.getState().bumpLocalPending(1);
     try {
-      const res = (await chrome.runtime.sendMessage({ kind: "saved_link_draft", offerId: offer.offerId })) as
-        | { ok: boolean; data?: Draft | null }
-        | undefined;
-      const d = res?.ok ? res.data : null;
+      // 대화를 맡은 연결로만 묻는다(#349 — 다른 화면이 맡거나 연결이 끊기면 null).
+      const d = (await askDraft(offer.offerId)) as Draft | null;
       if (d && seq === draftSeq.current) {
         const t = touched.current;
         if (!t.name) setName(d.name || offer.title);

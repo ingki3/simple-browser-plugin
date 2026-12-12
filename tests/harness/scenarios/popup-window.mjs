@@ -494,58 +494,36 @@ export default [
     },
   },
   {
-    name: "팝업 대화가 다른 탭을 읽는 사이 그 탭이 다른 창으로 옮겨지면 묶음이 깨져 멈추고, 그 탭의 글은 모델로 가지 않는다",
-    pages: { "/w1": W1_PAGE, "/other": `<title>다른 탭</title><main><p>OTHERSECRET 다른 탭 본문</p></main>` },
+    name: "팝업 대화는 다른 탭 읽기 도구(read_other_tabs·read_links_in_tabs)를 받지도 실행하지도 않는다(사이드 패널은 그대로)",
+    pages: { "/w1": `<title>W1 페이지</title><main><a href="/doc">문서</a><p id=out></p></main>`, "/doc": `<title>문서</title><p>문서 본문</p>` },
     async run(h) {
-      await setup(h);
-      const other = await h.ctx.newPage();
-      const extra = [];
+      await setup(h, "auto");
       try {
-        await other.goto(`${h.base}/other`);
         await h.tab.goto(`${h.base}/w1`);
         await h.tab.bringToFront();
         const { popup } = await moveToPopup(h);
-        // 본문 읽기 응답을 늦춰(시험용) 읽는 사이에 탭을 옮길 틈을 만든다.
-        await h.sw.evaluate(() => {
-          if (globalThis.__realSendMessage) return;
-          globalThis.__realSendMessage = chrome.tabs.sendMessage.bind(chrome.tabs);
-          chrome.tabs.sendMessage = async (tabId, msg, opts) => {
-            if (msg && msg.kind === "read_page_text") await new Promise((r) => setTimeout(r, 1500));
-            return globalThis.__realSendMessage(tabId, msg, opts);
-          };
-        });
         await h.sw.evaluate(() => (globalThis.__modelReqs = []));
-        const otherUrl = other.url();
-        await h.turn([{ tool: "read_other_tabs", args: { purpose: "참고" } }, { text: "끝" }], {
-          panel: popup,
-          noReload: true,
-          onCard: async (c) => {
-            const box = c.locator("input[type=checkbox]").first();
-            if (!(await box.isChecked())) await box.check();
-            await c.locator(".btn-approve").click();
-            await sleep(400);
-            const w = await h.sw.evaluate(async (url) => {
-              const t = (await chrome.tabs.query({})).find((x) => x.url === url);
-              const win = await chrome.windows.create({ tabId: t.id, focused: false });
-              return win.id;
-            }, otherUrl);
-            extra.push(w);
-          },
-        });
-        await waitUntil(async () => (await popup.getByText("작업을 멈췄습니다").count()) > 0, { label: "묶음 깨짐 안내" });
-        await sleep(2000);
-        const sent = await h.sw.evaluate(() => JSON.stringify(globalThis.__modelReqs ?? []));
-        expect(!sent.includes("OTHERSECRET"), "옮겨진 탭의 글은 모델 요청에 없다");
-        expect(!!(await h.sw.evaluate(async (url) => (await chrome.tabs.query({})).find((x) => x.url === url), otherUrl)), "옮겨진 탭은 닫히지 않는다");
+        const r = await h.turn(
+          [{ tool: "read_other_tabs", args: { purpose: "참고" } }, { tool: "read_links_in_tabs", args: { urls: [`${h.base}/doc`] } }, { text: "끝" }],
+          { panel: popup, noReload: true },
+        );
+        expect(r.cards === 0, `카드 없이 거절(cards=${r.cards})`);
+        for (const name of ["read_other_tabs", "read_links_in_tabs"]) {
+          const t = r.tools.find((x) => x.name === name);
+          expect(t && String(t.error ?? "").includes("사이드 패널에서"), `${name}는 고정 문구로 거절(${String(t?.error ?? "결과 없음").slice(0, 60)})`);
+        }
+        const toolNames = await h.sw.evaluate(() => (globalThis.__modelReqs ?? []).flatMap((q) => (q.body?.tools ?? []).map((t) => t.function?.name ?? t.name)));
+        expect(toolNames.length > 0 && !toolNames.includes("read_other_tabs") && !toolNames.includes("read_links_in_tabs"), "모델에 주는 도구 목록에 두 도구가 없다");
+        // 대조: 팝업을 닫으면 사이드 패널(탭 패널) 대화는 두 도구를 그대로 받는다.
+        await cleanup(h);
+        await setup(h, "auto");
+        await h.panel.locator("textarea.composer-input").waitFor({ timeout: 5000 });
+        await h.sw.evaluate(() => (globalThis.__modelReqs = []));
+        await h.turn([{ text: "끝" }], { noReload: true, text: "패널에서" });
+        const panelTools = await h.sw.evaluate(() => (globalThis.__modelReqs ?? []).flatMap((q) => (q.body?.tools ?? []).map((t) => t.function?.name ?? t.name)));
+        expect(panelTools.includes("read_other_tabs") && panelTools.includes("read_links_in_tabs"), "사이드 패널 대화는 두 도구를 받는다");
       } finally {
-        await h.sw.evaluate(() => {
-          if (globalThis.__realSendMessage) {
-            chrome.tabs.sendMessage = globalThis.__realSendMessage;
-            globalThis.__realSendMessage = null;
-          }
-        });
-        await other.close().catch(() => {});
-        await cleanup(h, extra);
+        await cleanup(h);
       }
     },
   },

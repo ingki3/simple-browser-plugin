@@ -736,8 +736,6 @@ export interface ExecOptions {
   inputSession?: InputSession;
   // 이 대화 제공자의 제한 시간 배수(#193 — 로컬 서버는 2). 모델을 기다리는 content 도구(translate_page)의 제한에 곱한다.
   timeoutScale?: number;
-  // read_other_tabs가 읽는 탭·read_links_in_tabs가 연 탭(#349 — 팝업 대화의 묶음 감시가 이 탭의 창 이동도 본다).
-  onReadTab?: (tabId: number) => void;
   // translate_page가 메시지를 실제로 보낸 탭(#349 — 대화가 번역한 탭을 기록해 옮기거나 탭이 옮겨질 때 멈춘다).
   onTranslateTab?: (tabId: number) => void;
 }
@@ -1146,7 +1144,7 @@ async function runTool(
       };
     }
     case "read_links_in_tabs": {
-      const data = await readChosenTabLinks(callId, signal, opts.onReadTab);
+      const data = await readChosenTabLinks(callId, signal);
       const okCount = data.filter((d) => "text" in d).length;
       return {
         ok: okCount > 0,
@@ -1155,7 +1153,7 @@ async function runTool(
       };
     }
     case "read_other_tabs": {
-      const data = await readChosenTabs(callId, turnTab, signal, opts.onReadTab);
+      const data = await readChosenTabs(callId, turnTab, signal);
       const okCount = data.filter((d) => "mainText" in d).length;
       return {
         ok: okCount > 0,

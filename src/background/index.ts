@@ -398,9 +398,8 @@ onBindingChange((change) => {
     for (const m of [...moves.values()]) if (m.popupWindowId === b.popupWindowId) cancelMove(m, "팝업 창이 닫혔습니다.");
   } else {
     const owner = popupOwners.get(b.popupWindowId);
+    // 묶음이 깨지면 그 팝업 연결의 작업(저장 카드 초안 포함)을 멈춘다.
     owner?.breakBinding(BROWSER_CLOSED.title, BROWSER_CLOSED.message);
-    // 묶인 창이 닫힌 팝업이 요청한 저장 카드 초안도 그만둔다.
-    if (owner) abortDrafts((owner.port.sender as { documentId?: string } | undefined)?.documentId);
   }
   for (const l of panelLinks) l.notifySurface();
 });
@@ -479,34 +478,6 @@ async function sidePanelWindow(documentId: string | undefined): Promise<number |
   panelOwnsWindow: (windowId: number) => panelOwnsWindow(windowId),
 };
 
-// 저장 카드 초안 요청(#349): 요청한 패널 문서의 연결이 끝나면(팝업·패널 닫힘, 묶인 창 닫힘) 준비·모델 요청을 그만둔다.
-const draftAborts = new Map<string, Set<AbortController>>();
-function draftForDocument(sender: chrome.runtime.MessageSender, offerId: string): Promise<unknown> {
-  // 팝업 창에서 온 요청은 그 팝업이 지금 그 창의 대화를 맡을 때만 받는다(#349 — 묶인 창이 닫혔거나 다른 화면이 맡으면 보내지 않는다).
-  const wid = sender.tab?.windowId;
-  if (wid !== undefined) {
-    const b = bindingOfPopup(wid);
-    if (b && !popupOwns(b)) return Promise.resolve(null);
-    if (!b && [...moves.values()].some((m) => m.popupWindowId === wid)) return Promise.resolve(null);
-  }
-  const doc = (sender as { documentId?: string }).documentId;
-  if (!doc) return draftLink(offerId);
-  const c = new AbortController();
-  const set = draftAborts.get(doc) ?? new Set<AbortController>();
-  set.add(c);
-  draftAborts.set(doc, set);
-  return draftLink(offerId, c.signal).finally(() => {
-    set.delete(c);
-    // 그사이 같은 문서가 다시 연결해 새 기록을 만들었으면 그 기록은 지우지 않는다(옛 정리가 새 요청의 취소를 잃게 하지 않게).
-    if (!set.size && draftAborts.get(doc) === set) draftAborts.delete(doc);
-  });
-}
-function abortDrafts(documentId: string | undefined): void {
-  if (!documentId) return;
-  for (const c of draftAborts.get(documentId) ?? []) c.abort();
-  draftAborts.delete(documentId);
-}
-
 // 대화 동작(화면이 대화를 맡을 때만 받는다, #349).
 const CONVERSATION_KINDS = new Set<PanelToBg["kind"]>([
   "user_msg",
@@ -520,6 +491,7 @@ const CONVERSATION_KINDS = new Set<PanelToBg["kind"]>([
   "suggestion_run",
   "resume_conversation",
   "move_begin",
+  "draft_request",
 ]);
 
 chrome.runtime.onConnect.addListener((port) => {
@@ -550,6 +522,8 @@ chrome.runtime.onConnect.addListener((port) => {
   let actionSeq = 0;
   // 준비 중인 반복 작업 이어서 진행·페이지 제안 실행 수(#349 — 그 사이에는 옮기지 않는다).
   let preparing = 0;
+  // 이 연결로 받아 진행 중인 저장 카드 초안 요청(연결이 끝나거나 묶음이 깨지면 그만둔다).
+  const drafts = new Set<AbortController>();
   let disconnected = false;
   // 이 연결의 화면 열쇠(#349 — 창마다 대화를 맡는 패널). 사이드 패널은 창마다 하나라 "sidepanel", 탭 패널은 그 탭.
   const docKey = sender.tab?.id !== undefined ? `tab:${sender.tab.id}` : "sidepanel";
@@ -729,6 +703,7 @@ chrome.runtime.onConnect.addListener((port) => {
       else if (msg.kind === "suggestion_run") post({ kind: "suggestion_failed", runId: String(msg.runId), message: why });
       else if (msg.kind === "move_begin") post({ kind: "move_failed", conversationId: String(msg.conversationId), message: why });
       else if (msg.kind === "resume_conversation") post({ kind: "conversation_resume", conversationId: String(msg.conversationId), gen: Number(msg.gen), resumed: false, reason: "sender" });
+      else if (msg.kind === "draft_request") post({ kind: "draft_result", reqId: String(msg.reqId), draft: null });
       link.notifySurface();
       return;
     }
@@ -865,6 +840,19 @@ chrome.runtime.onConnect.addListener((port) => {
         const busy = lastPanelClose?.conversationId === conversationId && lastPanelClose.busy;
         return reply(false, busy ? "busy" : got.missing);
       }
+      case "draft_request": {
+        // 저장 카드 초안(#349 추가 결정 4): 대화를 맡은 연결로만 받는다(위 검사). 이 연결이 끝나거나 묶음이 깨지면 그만둔다.
+        const reqId = String(msg.reqId);
+        const c = new AbortController();
+        drafts.add(c);
+        draftLink(String(msg.offerId), c.signal)
+          .catch(() => null)
+          .then((draft) => {
+            drafts.delete(c);
+            if (!c.signal.aborted) post({ kind: "draft_result", reqId, draft });
+          });
+        return;
+      }
       case "move_begin": {
         // 대화를 팝업 창으로 옮기기(#349 추가 결정 2): 쉬는 대화만, 사이드 패널·탭 패널에서만. 진행 중인 요청·승인 카드·번역·준비 중인
         // 반복 작업·페이지 제안이 있으면 옮기지 않는다. 화면 상태(말풍선·카드 상태·쓰던 글)는 이 메시지에 함께 온다.
@@ -979,6 +967,8 @@ chrome.runtime.onConnect.addListener((port) => {
     },
     breakBinding: (title, message) => {
       agent?.breakBinding(title, message);
+      for (const c of drafts) c.abort();
+      drafts.clear();
     },
     releaseAgent: (conversationId) => {
       if (!agent || activeConversationId !== conversationId || !agent.idle()) return null;
@@ -1009,8 +999,9 @@ chrome.runtime.onConnect.addListener((port) => {
       disconnected = true;
       panelLinks.delete(link);
       chrome.storage.onChanged.removeListener(onStorage);
-      // 이 문서가 요청한 저장 카드 초안은 그만둔다(창을 닫은 뒤 페이지 글자를 모델로 보내지 않게).
-      abortDrafts((sender as { documentId?: string }).documentId);
+      // 이 연결로 받은 저장 카드 초안 요청은 그만둔다(창을 닫은 뒤 페이지 글자를 모델로 보내지 않게).
+      for (const c of drafts) c.abort();
+      drafts.clear();
       if (surface?.kind === "popup" && popupOwners.get(surface.popupWindowId) === link) popupOwners.delete(surface.popupWindowId);
       // 옮기는 중에 옛 패널의 연결이 끊김: 옮기기를 그만둔다(대화 객체는 아래에서 보관 — 같은 패널이 다시 붙으면 이어 쓴다).
       // 화면 상태를 받은 새 팝업이 반영했다고 답하기 전에 끊겨도 그만둔다(대화는 옛 패널에 그대로).
@@ -1074,7 +1065,6 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
     m.kind === "save_page" ||
     m.kind === "saved_pages_list" ||
     m.kind === "saved_pages_delete" ||
-    m.kind === "saved_link_draft" ||
     m.kind === "saved_link_update" ||
     m.kind === "remember_current_page" ||
     m.kind === "current_tab_info"
@@ -1117,9 +1107,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
               panelTarget(p.windowId)
                 .then(async (t) => ({ ...t, remembered: t.web ? await rememberedFor(t.url) : null }))
                 .catch(() => null)
-            : m.kind === "saved_link_draft"
-              ? draftForDocument(sender, String(p.offerId ?? ""))
-              : m.kind === "saved_link_update"
+            : m.kind === "saved_link_update"
                 ? updateLink(String(p.id ?? ""), { name: p.name, purpose: p.purpose, hints: p.hints }).then(() => listPages())
                 : m.kind === "saved_pages_delete"
                   ? deletePages(typeof p.id === "string" ? p.id : null).then(() => listPages())

@@ -308,6 +308,8 @@ export type PanelToBg =
   | { kind: "move_snapshot"; conversationId: string; snapshot: unknown }
   // 화면 상태를 보낼 수 없음(너무 큼·보내기 실패, #349): 옮기기를 그만둔다(대화는 이 화면에 그대로).
   | { kind: "move_cancel"; conversationId: string }
+  // 저장 카드 초안 요청(#349 추가 결정 4 — 대화를 맡은 연결로만). 답은 draft_result(reqId 그대로).
+  | { kind: "draft_request"; reqId: string; offerId: string }
   // 새 팝업 창이 옮겨 받은 화면 상태를 반영했다(#349 — 이 답을 받아야 대화를 넘긴다).
   | { kind: "handoff_ack" };
 
@@ -327,6 +329,8 @@ export type BgToPanel =
   // 옮기기(#349): 화면 상태를 보내도 된다 / 옮겼다 / 옮기지 못했다(대화는 이 화면에 그대로).
   | { kind: "move_ready"; conversationId: string }
   | { kind: "move_done"; conversationId: string }
+  // 저장 카드 초안의 답(맡지 않는 연결·실패면 draft null).
+  | { kind: "draft_result"; reqId: string; draft: unknown }
   | { kind: "move_failed"; conversationId: string; message: string }
   // 새 팝업 창이 받은 옮긴 화면 상태(lib/uiSurface.ts SurfaceSnapshot).
   | { kind: "handoff_snapshot"; snapshot: unknown }

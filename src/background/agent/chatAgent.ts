@@ -135,6 +135,9 @@ export interface AgentSink {
 // read_links_in_tabs(#293): 로그인된 탭으로 링크를 여는 것은 사용자가 링크를 누른 것과 같아 원격 요청으로는 하지 않는다(맡긴 뒤에도).
 // send_to_kakao(#310): 원격 요청이 사용자의 카카오톡으로 글을 내보내지 않게(텔레그램과 같다).
 const REMOTE_BLOCKED_TOOLS: ReadonlySet<ToolName> = new Set<ToolName>(["sign_in", "open_saved_link", "schedule_repeat_task", "remember_page", "send_to_telegram", "send_to_kakao", "read_links_in_tabs"]);
+// 팝업 창 대화에서 쓰지 않는 도구(#349 추가 결정 4): 다른 탭을 읽는 도구는 사이드 패널에서만. 모델에 주는 목록에서 빼고 실행 때도 거절한다.
+export const POPUP_BLOCKED_TOOLS: ReadonlySet<string> = new Set<string>(["read_other_tabs", "read_links_in_tabs"]);
+export const POPUP_BLOCKED_MESSAGE = "이 기능은 사이드 패널에서 쓸 수 있습니다. 팝업 창 대화에서는 다른 탭을 읽지 않습니다. 지금 탭에서 할 수 있는 방법으로 답하세요.";
 const MAX_OTHER_TAB_READS_PER_TURN = 2;
 const TAB_LEFT_WINDOW_ERROR = "작업 탭이 팝업 창이 묶인 브라우저 창에 없어 작업하지 않았습니다. 그 창에서 작업할 탭을 앞에 띄운 뒤 다시 요청하세요.";
 
@@ -244,8 +247,8 @@ export class ChatAgent {
   private turnTabFor = -1;
   // 이 대화에서 translate_page를 실행한 탭. 중단·새 대화·패널 종료 시 번역을 멈춘다.
   private translatedTabs = new Set<number>();
-  // 이번 턴에 다른 탭 읽기 도구가 읽는(연) 탭(#349 — 팝업 대화의 묶음 감시가 이 탭의 창 이동도 본다). 턴이 시작하거나 멈추면 비운다.
-  private readingTabs = new Set<number>();
+  // 이번 턴이 팝업 창의 요청인지(#349 추가 결정 4 — 다른 탭 읽기 도구는 팝업 대화에서 쓰지 않는다). 턴을 시작할 때 정한다.
+  private turnPopup = false;
   // 자동으로 붙이는 PDF 받기(#349 — 팝업을 닫는 등 턴을 멈추면 받기도 그만둔다).
   private pdfFetch: AbortController | null = null;
   // 번역 도구를 실행하는 중인 세션(#349 — 아직 탭에 묶이기 전). 그사이 멈추면 이 세션도 끝낸다.
@@ -368,7 +371,6 @@ export class ChatAgent {
   involvesTab(tabId: number): boolean {
     // 끝난 턴의 탭, 그리고 새 턴이 아직 탭을 정하기 전 남아 있는 앞 턴의 탭은 아니다(다음 턴은 시작할 때 창을 다시 본다).
     if (this.idle() || this.turnTabFor !== this.currentTurn) return false;
-    if (this.readingTabs.has(tabId)) return true;
     const t = this.turnTab;
     return "tabId" in t && (t.tabId === tabId || !!t.popups?.some((p) => p.tabId === tabId));
   }
@@ -459,7 +461,6 @@ export class ChatAgent {
     this.activeRequest = null;
     this.pdfFetch?.abort();
     this.pdfFetch = null;
-    this.readingTabs.clear();
     this.activeTool?.abort();
     this.activeTool = null;
     for (const resolve of this.pendingApprovals.values()) resolve(false);
@@ -890,6 +891,7 @@ export class ChatAgent {
     // 멈춘 앞 요청의 카카오 보내기가 아직 안 끝났으면 그 결과 줄은 보이지 않는다(#336 — 이 요청의 답·결과 사이에 끼지 않게).
     this.stoppedKakao = null;
     const turn = ++this.currentTurn;
+    this.turnPopup = opts.windowId !== undefined;
     this.turnApprover = this.remote ? (opts.approver ?? null) : null;
     // 원격 대화의 작업 맡기기는 요청 하나 동안만(사용자가 진행을 보고 있지 않으므로 같은 대화의 다음 요청은 다시 묻는다).
     if (this.remote) this.withdrawTask();
@@ -1184,7 +1186,7 @@ export class ChatAgent {
         {
           model,
           messages: outgoing.value,
-          tools: availableTools().map((fn) => ({
+          tools: availableTools().filter((fn) => !(this.turnPopup && POPUP_BLOCKED_TOOLS.has(fn.name))).map((fn) => ({
             type: "function" as const,
             function: fn,
           })),
@@ -1446,6 +1448,11 @@ export class ChatAgent {
     // 원격 대화에서 쓰지 않는 도구: 자동 로그인(승인한 사이트여도), 저장 링크(요청 글에 적지 않은 사이트로 간다), 반복 작업 등록.
     if (this.remote && REMOTE_BLOCKED_TOOLS.has(toolName)) {
       this.cancelCall(call, null);
+      return true;
+    }
+    // 팝업 창 대화(#349 추가 결정 4): 다른 탭 읽기 도구는 실행하지 않는다(목록에서 뺐어도 모델이 부를 수 있다 — 구조로 거절).
+    if (this.turnPopup && POPUP_BLOCKED_TOOLS.has(toolName)) {
+      failCall(POPUP_BLOCKED_MESSAGE, argsKey);
       return true;
     }
     // 텔레그램으로 보내기(#210)는 한 요청에 몇 번까지만(모델 반복 호출·스팸 방지). 카드에서 거절한 호출도 센다.
@@ -2105,9 +2112,6 @@ export class ChatAgent {
         ...(grantRan && auth.grantImages ? { grantImages: auth.grantImages } : {}),
         inputSession: this.inputSession,
         timeoutScale: providerAdapter(this.provider).timeoutScale,
-        onReadTab: (tabId: number) => {
-          if (!this.isStale(turn)) this.readingTabs.add(tabId);
-        },
         // 번역 메시지를 실제로 보낸 탭도 이 세션의 탭으로 둔다(따라가던 창이 닫혀 다른 탭에서 시작한 경우 포함, #349).
         ...(translationSession
           ? {
