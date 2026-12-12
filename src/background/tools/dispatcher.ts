@@ -33,6 +33,7 @@ import { safeParseToolArgs } from "@/lib/toolArgBounds";
 import { DEFAULT_DOWNLOAD_FOLDER, normalizeNavigationUrl, sanitizeFilenameSegment } from "@/lib/sanitize";
 import { getSettings } from "../storage";
 import {
+  assertBinding,
   callContentTool,
   currentToolTab,
   followingPopup,
@@ -640,17 +641,22 @@ async function tabUrl(tabId: number): Promise<string> {
   }
 }
 
+// turnTab·signal: 기다린 뒤 턴이 멈췄거나 묶음이 깨졌으면(#349 추가 결정 5) 페이지에 다시 묻지 않는다(화면 변화는 모름으로 둔다).
 async function observeClickEffect(
+  turnTab: TurnTab,
   tabId: number,
   before: string,
   token: string,
   newTabs: () => boolean,
+  signal: AbortSignal | undefined,
 ): Promise<ClickEffect> {
   await new Promise((r) => setTimeout(r, CLICK_SETTLE_MS));
   await waitForNavigationSettle(tabId, 10_000);
   const url = (await tabUrl(tabId)) || before;
   let dom: DomEffect | null = null;
-  let sameDocument: boolean | null;
+  let sameDocument: boolean | null = null;
+  const live = !signal?.aborted && (await assertBinding(turnTab, tabId).then(() => true, () => false)) && !signal?.aborted;
+  if (!live) return { navigation: navKind(before, url), url, sameDocument, newTab: newTabs(), dom };
   try {
     dom = await queryContent<DomEffect | null>(tabId, { kind: "action_effect", token }, 1_500, "클릭 결과 확인");
     // 관찰 기록이 없으면 클릭한 문서가 아니다(새 페이지가 떴다).
@@ -934,7 +940,7 @@ async function clickTool(
     // 누르기 입력을 보낸 뒤의 실패(가드 막힘 등, #241): 그 사이 이동·화면 변화·대화상자·팝업을 관측해 실패 결과와 함께 돌려준다.
     // 실패는 실패로 둔다(ok:false — 변화만으로 성공 판정하지 않음). 행 기준 갱신(#233)은 하지 않는다.
     if (err instanceof PressedClickError) {
-      const { effect } = await finishClick(turnTab, tabId, before, err.effectToken, newTabs, readOpens, clickedPopup, sourceWindowId);
+      const { effect } = await finishClick(turnTab, tabId, before, err.effectToken, newTabs, readOpens, clickedPopup, sourceWindowId, signal);
       if (effect.dom) delete effect.dom.rebase;
       // 가드가 막았는데 누르기(pointerdown·mousedown)는 이미 사이트에 전달됐고 관측 구간에 변화가 있었으면(#316 — 누를 때 목록을 여는
       // 위젯) 실패와 구분해 알리고 다시 관측하라고 안내한다. 실패는 그대로 실패다(ok:false — 변화만으로 성공 판정하지 않음).
@@ -982,7 +988,7 @@ async function clickTool(
     }
     throw err;
   }
-  const { effect } = await finishClick(turnTab, tabId, before, data.effectToken, newTabs, readOpens, clickedPopup, sourceWindowId);
+  const { effect } = await finishClick(turnTab, tabId, before, data.effectToken, newTabs, readOpens, clickedPopup, sourceWindowId, signal);
   // 클릭이 바꾼 행·항목 글자(#233): nonce는 떼어 이 호출에 남기고(이 결과를 기록에 넣는 대화가 가져간다), 글자만 결과에 싣는다.
   const rebase = effect.dom?.rebase;
   if (effect.dom) delete effect.dom.rebase;
@@ -1015,13 +1021,21 @@ async function finishClick(
   readOpens: Awaited<ReturnType<typeof watchWindowOpen>>,
   clickedPopup: boolean,
   sourceWindowId: number | null,
+  signal: AbortSignal | undefined,
 ): Promise<{ effect: ClickEffect }> {
   markOptimisticNavigation(tabId);
   let created: ReturnType<typeof newTabs.stop> = [];
-  const effect = await observeClickEffect(tabId, before, effectToken, () => {
-    created = newTabs.stop();
-    return created.some((t) => !t.reused);
-  });
+  const effect = await observeClickEffect(
+    turnTab,
+    tabId,
+    before,
+    effectToken,
+    () => {
+      created = newTabs.stop();
+      return created.some((t) => !t.reused);
+    },
+    signal,
+  );
   const opens = await readOpens();
   // 클릭한 팝업 창이 클릭 뒤 닫혔으면(고른 값을 원래 페이지에 써 넣고 닫히는 달력 등) 아래 창으로 돌아간다.
   // 결과 문구가 돌아간 것을 알리므로 다음 도구 결과에는 따로 붙이지 않는다.

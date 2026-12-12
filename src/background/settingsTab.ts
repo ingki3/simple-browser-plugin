@@ -13,9 +13,17 @@ export function openSettings(section: unknown, windowId: unknown): Promise<void>
   const sec = isSettingsSection(section) ? section : null;
   const win = typeof windowId === "number" && Number.isInteger(windowId) ? windowId : undefined;
   // 도우미 팝업 창에서 누르면 그 팝업이 묶인 브라우저 창에 연다(#349 — 팝업 창에는 탭을 열 수 없다).
-  const run = queue.then(async () => open(sec, win === undefined ? undefined : await browserWindowFor(win).catch(() => undefined)));
+  const run = queue.then(async () => open(sec, win === undefined ? undefined : await liveNormalWindow(await browserWindowFor(win).catch(() => undefined))));
   queue = run.catch(() => {});
   return run;
+}
+
+// 묶인 브라우저 창이 이미 닫혔거나 일반 창이 아니면 마지막으로 쓴 일반 창에 연다(#349 — 닫힌 창에 탭을 만들다 실패하지 않게).
+async function liveNormalWindow(windowId: number | undefined): Promise<number | undefined> {
+  if (windowId === undefined) return undefined;
+  const w = await chrome.windows.get(windowId).catch(() => null);
+  if (w && w.type === "normal") return windowId;
+  return (await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null))?.id ?? undefined;
 }
 
 async function open(section: SettingsSection | null, windowId: number | undefined): Promise<void> {

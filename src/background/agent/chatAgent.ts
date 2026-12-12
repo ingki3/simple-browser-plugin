@@ -63,6 +63,7 @@ import { debugLog, timeSpan } from "../debug";
 import { fetchPdfAsBase64, pdfInfoOf } from "../pdf";
 import {
   ContentError,
+  assertBinding,
   topDocumentId,
   captureTurnTab,
   BINDING_BROKEN_ERROR,
@@ -1065,7 +1066,9 @@ export class ChatAgent {
           // 다 뜬 문서·주소를 고정하고, 제안을 만드는 사이 바뀌면 만들지 않는다. 제때 뜨지 않으면 제안하지 않는다.
           const page = await loadedPage(turnTab.tabId);
           if (page && !this.isStale(turn)) {
-            const res = await makeOfferResult(turnTab.tabId, startUrl, context, page.documentId, page.url).catch(() => null);
+            // 화면 글자를 보내기 직전마다 턴·묶음을 본다(#349 추가 결정 5 — 묶음이 깨진 뒤 새로 읽지 않는다).
+            const stillBound = () => assertBinding(turnTab, turnTab.tabId).then(() => !this.isStale(turn), () => false);
+            const res = await makeOfferResult(turnTab.tabId, startUrl, context, page.documentId, page.url, stillBound).catch(() => null);
             offer = res && "offer" in res ? res.offer : null;
           }
         }
