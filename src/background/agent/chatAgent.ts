@@ -2089,6 +2089,16 @@ export class ChatAgent {
         return true;
       }
       for (const tabId of translationTabs) this.translatedTabs.add(tabId);
+      // 같은 탭을 다시 번역하면 그 탭의 앞 세션을 새 세션보다 먼저 끝낸다(세션 한도에서 새 세션이 다른 탭의 세션을 밀어내지 않게).
+      // 이번 번역 대상이 아닌 탭도 함께 쓰는 세션은 그 탭을 위해 남긴다(보낸 뒤 onTranslateTab이 다시 정리한다).
+      for (const tabId of translationTabs) {
+        const old = this.translationSessions.get(tabId);
+        if (!old) continue;
+        const users = [...this.translationSessions].filter(([, sid]) => sid === old).map(([t]) => t);
+        if (users.some((t) => !translationTabs.includes(t))) continue;
+        endTranslationSession(old);
+        for (const t of users) this.translationSessions.delete(t);
+      }
       translationSession = beginTranslationSession({
         provider: this.provider,
         apiKey: this.apiKey ?? "",
