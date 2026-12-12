@@ -54,8 +54,13 @@ const ownership = new TabOwnership({
 
 // 사용자가 이 도구가 연 탭을 앞으로 가져오면 그 탭은 사용자의 탭이다(읽지도 닫지도 않음).
 chrome.tabs.onActivated.addListener(({ tabId }) => void ownership.noteActivated(tabId));
-// 이 도구가 연 탭을 사용자가 다른 창으로 옮기면 사용자의 탭이다(#349): 닫지 않고, 읽는 중이면 그 글을 쓰지 않는다(앞으로 가져온 것과 같게).
-chrome.tabs.onDetached.addListener((tabId) => void ownership.noteActivated(tabId));
+// 팝업 대화(#349)가 연 탭을 사용자가 다른 창으로 옮기면 사용자의 탭이다: 닫지 않고, 읽는 중이면 그 글을 쓰지 않는다(앞으로 가져온 것과
+// 같게). 사이드 패널 대화가 연 탭은 지금처럼 둔다.
+const popupOpenedTabs = new Set<number>();
+chrome.tabs.onDetached.addListener((tabId) => {
+  if (popupOpenedTabs.has(tabId)) void ownership.noteActivated(tabId);
+});
+chrome.tabs.onRemoved.addListener((tabId) => popupOpenedTabs.delete(tabId));
 
 // 초기 청소: 서비스 워커가 죽어 남은 탭을 닫는다. 실행은 이 약속을 기다린 뒤 시작한다(청소가 새 실행의 탭을 닫지 않게).
 const ready: Promise<unknown> = ownership.cleanup().catch(() => {});
@@ -158,7 +163,10 @@ function depsFor(turnTab: TurnTab, onReadTab?: (tabId: number) => void): TabLink
     // openerTabId는 주지 않는다(팝업 따라가기가 이 탭을 클릭으로 열린 팝업으로 잡지 않게).
     create: async ({ url, windowId, index }) => {
       const tab = await chrome.tabs.create({ url, active: false, windowId, index });
-      if (tab.id !== undefined) onReadTab?.(tab.id);
+      if (tab.id !== undefined) {
+        if ("tabId" in turnTab && turnTab.boundWindowId !== undefined) popupOpenedTabs.add(tab.id);
+        onReadTab?.(tab.id);
+      }
       return tab;
     },
     get: getTab,

@@ -782,6 +782,8 @@ export class ChatAgent {
     expect?: TurnExpect,
     attached: { pdfUrl: string | null } = { pdfUrl: null },
   ): Promise<string | OpenRouterContentPart[] | typeof EXPECT_MISMATCH> {
+    // 이 문맥을 만드는 턴(#349 — 그사이 멈췄으면 PDF 받기를 시작하지 않는다).
+    const startTurn = this.currentTurn;
     // PDF 여부와 모델에 넣을 주소는 같은 대상 확인을 통과한 그 탭 정보에서 정한다(#349 — 다시 읽지 않는다).
     const pdfTab = await requestTab(() => this.turnTab);
     const pdfTabId = pdfTab?.id ?? null;
@@ -812,6 +814,11 @@ export class ChatAgent {
       this.send({ kind: "status", text: "PDF 문서 불러오는 중…" });
       const endFetch = timeSpan("pdf:fetch");
       try {
+        // 안내·가림 목록을 기다리는 사이 턴이 멈췄으면(팝업 닫힘 등) 받기를 시작하지 않는다(부른 쪽이 멈춘 턴으로 끝낸다).
+        if (this.currentTurn !== startTurn) {
+          endFetch("aborted");
+          return userText;
+        }
         const pdfAbort = new AbortController();
         this.pdfFetch = pdfAbort;
         const { data, bytes } = await fetchPdfAsBase64(pdfInfo.url, pdfAbort.signal).finally(() => {

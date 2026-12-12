@@ -482,6 +482,13 @@ async function sidePanelWindow(documentId: string | undefined): Promise<number |
 // 저장 카드 초안 요청(#349): 요청한 패널 문서의 연결이 끝나면(팝업·패널 닫힘, 묶인 창 닫힘) 준비·모델 요청을 그만둔다.
 const draftAborts = new Map<string, Set<AbortController>>();
 function draftForDocument(sender: chrome.runtime.MessageSender, offerId: string): Promise<unknown> {
+  // 팝업 창에서 온 요청은 그 팝업이 지금 그 창의 대화를 맡을 때만 받는다(#349 — 묶인 창이 닫혔거나 다른 화면이 맡으면 보내지 않는다).
+  const wid = sender.tab?.windowId;
+  if (wid !== undefined) {
+    const b = bindingOfPopup(wid);
+    if (b && !popupOwns(b)) return Promise.resolve(null);
+    if (!b && [...moves.values()].some((m) => m.popupWindowId === wid)) return Promise.resolve(null);
+  }
   const doc = (sender as { documentId?: string }).documentId;
   if (!doc) return draftLink(offerId);
   const c = new AbortController();

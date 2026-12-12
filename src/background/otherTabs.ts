@@ -129,6 +129,11 @@ export async function readChosenTabs(callId: string, turnTab: TurnTab, signal?: 
   const ids = chosen.get(callId) ?? [];
   discardCall(callId);
   if (!ids.length) throw new Error("사용자가 읽을 탭을 고르지 않았습니다.");
+  // 고른 탭 모두를 첫 기다림 전에 알린다(#349 — 앞 탭을 읽는 사이 뒤 탭이 옮겨져도 묶음 감시가 본다).
+  for (const id of ids) {
+    const snap = list.find((s) => s.choiceId === id);
+    if (snap) onReadTab?.(snap.tabId);
+  }
   if (!("tabId" in turnTab)) throw new Error(turnTab.error);
   const self = await selfTabId(turnTab);
   const turn = await chrome.tabs.get(turnTab.tabId);
@@ -139,7 +144,6 @@ export async function readChosenTabs(callId: string, turnTab: TurnTab, signal?: 
     if (!snap) continue;
     const base = { title: snap.title, origin: originOf(snap.url) };
     if (signal?.aborted) throw new Error("사용자가 중단했습니다.");
-    onReadTab?.(snap.tabId);
     let tab: chrome.tabs.Tab;
     try {
       tab = await chrome.tabs.get(snap.tabId);
