@@ -21,7 +21,7 @@ type Mode = ParamChoice["mode"];
 // 카드를 열면 모델에 초안(이름·용도·값마다 고정·자리·빼기·비워도 되는 자리)을 한 번 자동으로 묻고(이 턴의 요청·답·페이지
 // 글자를 함께 보낸다 — 사용자 결정으로 #129의 "누를 때만"을 바꿈), 사용자가 고쳐 저장한다. 주소에 결제·개인정보 단서가 보이면
 // 초안을 묻지 않고, 저장할 때 한 번 더 확인한다. 페이지 기억하기가 꺼져 있으면 묻지도 저장하지도 않는다.
-export function PageOfferCard({ id, offer, startOpen, autoDraft = true, initialDraft, carriedDraft, initialSaved }: Props) {
+export function PageOfferCard({ id, offer, startOpen, autoDraft = true, initialDraft, carriedDraft, carriedTouched, initialSaved }: Props) {
   const [open, setOpen] = useState(!!startOpen);
   // 방문 기록 추천(#175) 카드는 추천을 초기값으로 쓰고 초안을 묻지 않는다.
   // 옮겨 받은 카드(#349)는 앞 화면에서 고친 값으로 시작한다(방문 기록 추천과 달리 "다시 채우기"는 그대로 보인다).
@@ -48,7 +48,14 @@ export function PageOfferCard({ id, offer, startOpen, autoDraft = true, initialD
   // 템플릿을 고치면 카드를 띄울 때의 예고로 돌아간다(백그라운드가 저장할 때 다시 확인한다).
   const [evictOverride, setEvictOverride] = useState<{ preview: string; value: { id: string; name: string } | null } | null>(null);
   // 초안을 기다리는 사이 사용자가 고친 칸은 늦게 온 초안으로 덮지 않는다. 카드를 닫았다 다시 열면 이전 요청의 응답은 버린다.
-  const touched = useRef({ name: false, purpose: false, params: false, hints: new Set<string>(), optional: false });
+  // 옮겨 받은 카드(#349)는 앞 화면에서 고친 칸 표시를 이어 받는다("다시 채우기"가 고친 값을 덮지 않게).
+  const touched = useRef({
+    name: !!carriedTouched?.name,
+    purpose: !!carriedTouched?.purpose,
+    params: !!carriedTouched?.params,
+    hints: new Set<string>(Array.isArray(carriedTouched?.hints) ? carriedTouched.hints.filter((k) => typeof k === "string") : []),
+    optional: !!carriedTouched?.optional,
+  });
   const draftSeq = useRef(0);
   // 자동 초안은 카드마다 한 번만(닫았다 다시 열어도 다시 묻지 않는다 — 진행 중이면 그 응답을 그대로 반영).
   const autoTried = useRef(false);
@@ -121,6 +128,7 @@ export function PageOfferCard({ id, offer, startOpen, autoDraft = true, initialD
   };
   // 카드의 지금 상태를 대화 상태에 적어 둔다(#349 — 팝업 창으로 옮기면 같은 상태로 다시 보인다).
   useEffect(() => {
+    const t = touched.current;
     useChatStore.getState().setOfferCarry(id, {
       open,
       draft: { name, purpose, choices, hints, optional: [...optional], overflow },
@@ -128,6 +136,7 @@ export function PageOfferCard({ id, offer, startOpen, autoDraft = true, initialD
       drafted: (autoTried.current || draftSeq.current > 0) && !drafting,
       // 받는 중이었으면 새 화면은 자동으로 다시 묻지 않는다(받던 응답은 옛 화면에만 닿는다 — "다시 채우기"로 고른다).
       drafting,
+      touched: { name: t.name, purpose: t.purpose, params: t.params, hints: [...t.hints], optional: t.optional },
     });
     // choices는 modes·slots에서 만든다.
   }, [id, open, name, purpose, modes, slots, hints, optional, overflow, state, drafting]);

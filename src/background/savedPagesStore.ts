@@ -139,7 +139,7 @@ export async function makeOffer(
 }
 
 // 저장 제안을 못 만든 이유(remember_page 도구가 고정 문구로 알린다).
-export type OfferRefusal = "disabled" | "tab_gone" | "incognito" | "same_page" | "not_web" | "secret" | "changed";
+export type OfferRefusal = "disabled" | "tab_gone" | "incognito" | "same_page" | "not_web" | "secret" | "changed" | "moved";
 
 export const OFFER_REFUSAL_TEXT: Record<OfferRefusal, string> = {
   disabled: "설정에서 '페이지 기억하기'가 꺼져 있어 기억할 수 없습니다. 사용자에게 설정에서 켜 달라고 안내하세요.",
@@ -149,6 +149,7 @@ export const OFFER_REFUSAL_TEXT: Record<OfferRefusal, string> = {
   not_web: "웹 주소(http·https)가 아닌 페이지는 기억할 수 없습니다.",
   secret: "주소나 제목에 자동 로그인으로 넣은 값이 보여 기억하지 않습니다.",
   changed: "확인하는 사이 페이지가 바뀌어 기억하지 않았습니다. 지금 페이지를 다시 확인한 뒤 요청하세요.",
+  moved: "기억하는 사이 작업 탭이 다른 창으로 옮겨져 기억하지 않았습니다.",
 };
 
 // expectDocumentId: 부르는 쪽이 이미 확인한 문서(remember_page — 따라가는 탭 검사, 기억하기 버튼). 지금 문서가 다르면 만들지 않는다.
@@ -211,6 +212,8 @@ export async function makeOfferResult(
     );
     if (now !== expectUrl) return { reason: "changed" };
   }
+  // 마지막으로 탭이 아직 그 창에 있는지 본 뒤에 카드를 등록하고 한도를 정리한다(#349 — 옮겨져 버릴 카드가 기존 카드를 밀어내지 않게).
+  if (stillBound && !(await stillBound().catch(() => false))) return { reason: "moved" };
   offers.set(offer.offerId, offer);
   const titleFromUrl = !normalizeName(tab.title ?? "");
   contexts.set(offer.offerId, {
@@ -309,14 +312,8 @@ export async function rememberCurrentPage(
   // 화면 글자를 보내기 직전마다 탭이 아직 그 창에 있는지 본다(#349 추가 결정 5 — 옮겨진 탭에서 새로 읽지 않는다).
   const stillBound = async () => (await chrome.tabs.get(target.tabId).catch(() => null))?.windowId === target.windowId;
   const res = await makeOfferResult(target.tabId, null, { query: "", answer: "" }, expectDoc, target.url, stillBound).catch(() => ({ reason: "tab_gone" as const }));
+  // 화면 글자를 읽는 사이 그 탭이 다른 창으로 옮겨졌으면(#349) makeOfferResult가 카드를 등록하기 전에 "moved"로 거절한다.
   if ("reason" in res) return { refused: BUTTON_REFUSAL_TEXT[res.reason] };
-  // 화면 글자를 읽는 사이 그 탭이 다른 창으로 옮겨졌으면(#349 — 팝업 창이 묶인 창을 떠남) 만든 카드를 버린다(옮긴 창의 글자로 초안을 묻지 않게).
-  const now = await chrome.tabs.get(target.tabId).catch(() => null);
-  if (!now || now.windowId !== target.windowId) {
-    offers.delete(res.offer.offerId);
-    contexts.delete(res.offer.offerId);
-    return { refused: "기억하는 사이 탭이 다른 창으로 옮겨졌습니다. 다시 누르세요." };
-  }
   return res;
 }
 
@@ -328,6 +325,7 @@ const BUTTON_REFUSAL_TEXT: Record<OfferRefusal, string> = {
   not_web: "웹 주소(http·https)가 아닌 페이지는 기억할 수 없습니다.",
   secret: "주소나 제목에 자동 로그인으로 넣은 값이 보여 기억하지 않습니다.",
   changed: "확인하는 사이 페이지가 바뀌었습니다. 다시 누르세요.",
+  moved: "기억하는 사이 탭이 다른 창으로 옮겨졌습니다. 다시 누르세요.",
 };
 
 // 저장 카드의 초안: 이름·용도와 쿼리 값마다 고정·자리·빼기를 모델이 제안한다(어떤 값이 검색어인지는 뜻의 판단이라 코드가

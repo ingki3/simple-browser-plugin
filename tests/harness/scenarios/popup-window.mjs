@@ -343,7 +343,7 @@ export default [
     },
   },
   {
-    name: "펼쳐 고친 저장 카드는 옮겨도 고친 그대로 보이고, 초안을 다시 묻지 않는다",
+    name: "펼쳐 고친 저장 카드는 옮겨도 고친 그대로 보이고, 초안을 다시 묻지 않으며, 다시 채워도 고친 칸은 덮지 않는다",
     pages: { "/s": `<title>가격 검색</title><main><h1>검색 결과</h1><p id=out></p></main>` },
     async run(h) {
       await setup(h, "auto");
@@ -365,6 +365,15 @@ export default [
         expect((await moved.locator("input").first().inputValue()) === "내가 고친 이름", "고친 이름 그대로");
         await sleep(1000);
         expect((await h.sw.evaluate(() => globalThis.__draftReqs.length)) === reqs, "초안을 다시 묻지 않음");
+        // 옮긴 뒤 "다시 채우기": 앞 화면에서 고친 이름은 새 초안으로 덮지 않는다(고친 칸 표시도 함께 간다).
+        await h.sw.evaluate(() => {
+          globalThis.__draft = { name: "모델이 정한 새 이름", purpose: "새 용도", params: [{ index: 0, mode: "slot", slot: "상품명", optional: false }] };
+        });
+        await moved.getByRole("button", { name: "다시 채우기" }).click();
+        await waitUntil(async () => (await h.sw.evaluate(() => globalThis.__draftReqs.length)) > reqs, { label: "다시 채우기 요청" });
+        await moved.getByRole("button", { name: "다시 채우기" }).waitFor({ timeout: 5000 });
+        await sleep(300);
+        expect((await moved.locator("input").first().inputValue()) === "내가 고친 이름", "다시 채워도 고친 이름 그대로");
       } finally {
         await cleanup(h);
       }

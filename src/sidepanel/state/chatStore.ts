@@ -11,6 +11,24 @@ function beforeStreaming(msgs: ChatMessage[], item: ChatMessage): ChatMessage[] 
   return [...msgs, item];
 }
 
+// 저장 카드의 옮길 상태(#349). touched: 사용자가 직접 고친 칸(이름·용도·고정/자리 선택·자리 설명·비워도 됨) — 옮긴 뒤
+// "다시 채우기"가 고친 값을 덮지 않게 함께 간다.
+export interface OfferTouched {
+  name: boolean;
+  purpose: boolean;
+  params: boolean;
+  hints: string[];
+  optional: boolean;
+}
+export interface OfferCarry {
+  open: boolean;
+  draft: LinkDraft;
+  saved: boolean;
+  drafted: boolean;
+  drafting?: boolean;
+  touched?: OfferTouched;
+}
+
 export type ChatMessage =
   | { id: string; type: "user"; text: string }
   | {
@@ -74,10 +92,11 @@ export type ChatMessage =
       // 방문 기록 추천(#175)으로 만든 카드: 추천이 초안이라 이 값으로 채우고 초안을 다시 묻지 않는다.
       initialDraft?: LinkDraft;
       // 카드의 지금 상태(#349 — 팝업 창으로 옮길 때 함께 가서 같은 상태로 다시 보인다. 옮겨 받은 카드는 초안을 자동으로 다시 묻지 않는다).
-      carry?: { open: boolean; draft: LinkDraft; saved: boolean; drafted: boolean; drafting?: boolean };
+      carry?: OfferCarry;
       initialSaved?: boolean;
       // 옮겨 받은 카드의 고친 값(#349). 상태의 시작값으로만 쓴다.
       carriedDraft?: LinkDraft;
+      carriedTouched?: OfferTouched;
     }
   // detail: 원래 오류 문구(자세히), action: 다음 행동 버튼(#130).
   | { id: string; type: "error"; message: string; detail?: string; action?: "settings" | "usage"; usageUrl?: string }
@@ -115,7 +134,7 @@ interface ChatState {
   composerSeed: { text: string; n: number } | null;
   setComposerText: (text: string) => void;
   bumpLocalPending: (d: 1 | -1) => void;
-  setOfferCarry: (id: string, carry: { open: boolean; draft: LinkDraft; saved: boolean; drafted: boolean; drafting?: boolean }) => void;
+  setOfferCarry: (id: string, carry: OfferCarry) => void;
   conversationId: string;
   messages: ChatMessage[];
   streaming: boolean;
@@ -174,7 +193,7 @@ const mid = () => `m${DOC_PREFIX}-${++msgCounter}`;
 // 저장 카드의 지금 상태(#349, 메시지 id → 펼침·고친 초안·저장함). 옮길 때만 읽는다.
 // 입력창의 지금 글(#349 — 옮길 때 snapshot이 읽는다. 다시 그리지 않으려고 상태 밖에 둔다).
 let composerText = "";
-const offerCarry = new Map<string, { open: boolean; draft: LinkDraft; saved: boolean; drafted: boolean; drafting?: boolean }>();
+const offerCarry = new Map<string, OfferCarry>();
 
 export const useChatStore = create<ChatState>((set, get) => ({
   surfaceMode: "normal",
@@ -209,7 +228,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
               // 받는 중이던 초안도 자동으로 다시 묻지 않는다(그 사이 제공자가 바뀌었을 수 있다 — 사용자가 "다시 채우기"로 고른다).
               autoDraft: m.carry?.drafted || m.carry?.drafting ? false : m.autoDraft,
               startOpen: m.carry ? m.carry.open : m.startOpen,
-              ...(m.carry ? { carriedDraft: m.carry.draft, initialSaved: m.carry.saved } : {}),
+              ...(m.carry ? { carriedDraft: m.carry.draft, initialSaved: m.carry.saved, ...(m.carry.touched ? { carriedTouched: m.carry.touched } : {}) } : {}),
             }
           : m,
       ),

@@ -40,7 +40,7 @@ import {
   spinStopNote,
 } from "./prompts";
 import { fetchTabHeader, loadedPage, requestTab, toolTabTarget, turnTabOf } from "./tabContext";
-import { answerSince, closeDanglingToolCalls, confirmRebases, lastAnswerText } from "./history";
+import { answerSince, closeDanglingToolCalls, confirmRebases, lastAnswerText, withoutThinking } from "./history";
 import { createReplyAccumulator } from "./streamReply";
 import { prepareRequest, type PreparedRequest } from "./requestPrep";
 import { DONE, STALE, logToolFail, type RecordRun, type ToolCallContext } from "./toolCall";
@@ -427,6 +427,12 @@ export class ChatAgent {
   }
 
   // 보관했던 대화를 새 패널 연결에 붙인다(#243). 패널 표시(허락·맡긴 작업)를 지운 상태와 맞춘다.
+  // 팝업 창으로 옮겨 받음(#349): 옮긴 뒤 요청은 system·tools가 달라지므로 앞 응답의 추론 블록을 모두 뺀다(서명 검사와 맞지 않게
+  // 되지 않게 — 기록에서 지워 다시 보내지 않는다). 옮기기는 쉬는 대화만 하므로 열린 도구 호출이 없다. 글·도구 호출·결과는 그대로.
+  dropThinkingForMove(): void {
+    this.history = withoutThinking(this.history);
+  }
+
   attachPort(port: AgentSink): void {
     this.port = port;
     this.sendChatGrants();

@@ -327,8 +327,8 @@ function panelLinkActive(windowId: number): boolean {
 }
 
 // 아이콘으로 열 팝업이 그 창의 대화를 맡을지: 그 창에 패널 연결이 있거나 살아 있는 패널 문서가 있으면 패널이 맡는다.
-// 패널 문서의 창은 브라우저가 알려 준 값(사이드 패널은 -1일 수 있음)이 없으면 적어 둔 짝으로 찾고, 그래도 모르는 사이드 패널 문서가
-// 있으면 패널 쪽으로 둔다(대화를 잃지 않는 쪽).
+// 패널 문서의 창은 브라우저가 알려 준 값(사이드 패널은 -1일 수 있음)이 없으면 지금 연결된 패널의 문서·창으로, 그다음 적어 둔 짝으로
+// 찾는다. 그래도 창을 모르는 문서는 이 창의 패널로 보지 않는다(#349 — 창 -1인 다른 창의 패널이 모든 창의 소유자가 되지 않게).
 async function panelOwnsWindow(windowId: number): Promise<boolean> {
   if (panelLinkActive(windowId)) return true;
   const getContexts = (chrome.runtime as unknown as { getContexts?: (f: object) => Promise<Array<{ documentId?: string; documentUrl?: string; windowId: number; contextType: string }>> }).getContexts;
@@ -341,12 +341,18 @@ async function panelOwnsWindow(windowId: number): Promise<boolean> {
     return true;
   }
   const docs = await panelDocuments();
+  // 연결된 패널 문서 → 그 연결이 정한 창(연결 때 확인한 값이라 적어 둔 짝보다 먼저 본다).
+  const live = new Map<string, number>();
+  for (const l of panelLinks) {
+    const s = l.surface();
+    const doc = (l.port.sender as { documentId?: string } | undefined)?.documentId;
+    if (doc && s && s.kind !== "popup" && typeof s.windowId === "number") live.set(doc, s.windowId);
+  }
   for (const c of ctx) {
     if (!isPanelUrl(c.documentUrl, panelUrl())) continue;
     if (c.windowId >= 0 && bindingOfPopup(c.windowId)) continue;
-    const w = c.windowId >= 0 ? c.windowId : c.documentId ? docs[c.documentId] : undefined;
+    const w = c.windowId >= 0 ? c.windowId : c.documentId ? (live.get(c.documentId) ?? docs[c.documentId]) : undefined;
     if (w === windowId) return true;
-    if (w === undefined && c.contextType === "SIDE_PANEL") return true;
   }
   return false;
 }
@@ -991,6 +997,8 @@ chrome.runtime.onConnect.addListener((port) => {
       if (moved) {
         agent = moved;
         activeConversationId = m.conversationId;
+        // 옮긴 뒤 요청의 system·tools가 달라지므로 앞 응답의 추론 블록을 뺀다(#349 — 서명 검사).
+        moved.dropThinkingForMove();
         // 허락·맡긴 작업 표시를 다시 보낸다(같은 대화 객체라 허락은 그대로 — 새로 만들거나 넓히지 않는다).
         moved.attachPort(port);
       }
