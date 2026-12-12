@@ -306,6 +306,7 @@ export async function rememberCurrentPage(
   const now = await chrome.tabs.get(target.tabId).catch(() => null);
   if (!now || now.windowId !== target.windowId) {
     offers.delete(res.offer.offerId);
+    contexts.delete(res.offer.offerId);
     return { refused: "기억하는 사이 탭이 다른 창으로 옮겨졌습니다. 다시 누르세요." };
   }
   return res;

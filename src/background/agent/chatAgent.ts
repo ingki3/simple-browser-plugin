@@ -1422,6 +1422,13 @@ export class ChatAgent {
       return true;
     }
 
+    // 팝업 창 대화(#349 추가 결정 4·5): 다른 탭 읽기 도구는 실행하지 않는다(목록에서 뺐어도 모델이 부를 수 있다 — 구조로 거절).
+    // 이름을 확인한 직후, 인자 검사·반복 제한보다 먼저 고정 문구로 거절한다(인자는 지문으로만 기록).
+    if (this.turnPopup && POPUP_BLOCKED_TOOLS.has(toolName)) {
+      failCall(POPUP_BLOCKED_MESSAGE, fingerprint(fc.function.arguments ?? ""));
+      return true;
+    }
+
     let parsedArgs: unknown;
     try {
       // JSON 문법 오류 글에는 인자 원문 일부가 들어가므로 고정 문구로 바꾼다(#43, #334).
@@ -1452,11 +1459,6 @@ export class ChatAgent {
     // 원격 대화에서 쓰지 않는 도구: 자동 로그인(승인한 사이트여도), 저장 링크(요청 글에 적지 않은 사이트로 간다), 반복 작업 등록.
     if (this.remote && REMOTE_BLOCKED_TOOLS.has(toolName)) {
       this.cancelCall(call, null);
-      return true;
-    }
-    // 팝업 창 대화(#349 추가 결정 4): 다른 탭 읽기 도구는 실행하지 않는다(목록에서 뺐어도 모델이 부를 수 있다 — 구조로 거절).
-    if (this.turnPopup && POPUP_BLOCKED_TOOLS.has(toolName)) {
-      failCall(POPUP_BLOCKED_MESSAGE, argsKey);
       return true;
     }
     // 텔레그램으로 보내기(#210)는 한 요청에 몇 번까지만(모델 반복 호출·스팸 방지). 카드에서 거절한 호출도 센다.

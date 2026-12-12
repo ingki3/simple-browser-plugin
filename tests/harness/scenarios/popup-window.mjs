@@ -504,13 +504,21 @@ export default [
         const { popup } = await moveToPopup(h);
         await h.sw.evaluate(() => (globalThis.__modelReqs = []));
         const r = await h.turn(
-          [{ tool: "read_other_tabs", args: { purpose: "참고" } }, { tool: "read_links_in_tabs", args: { urls: [`${h.base}/doc`] } }, { text: "끝" }],
+          [
+            { tool: "read_other_tabs", args: { purpose: "참고" } },
+            { tool: "read_links_in_tabs", args: { urls: [`${h.base}/doc`] } },
+            // 인자가 틀려도 인자 검사보다 먼저 같은 고정 문구로 거절한다(추가 결정 5).
+            { tool: "read_other_tabs", args: { purpose: 123, extra: true } },
+            { tool: "read_links_in_tabs", args: { urls: "주소 아님" } },
+            { text: "끝" },
+          ],
           { panel: popup, noReload: true },
         );
         expect(r.cards === 0, `카드 없이 거절(cards=${r.cards})`);
         for (const name of ["read_other_tabs", "read_links_in_tabs"]) {
-          const t = r.tools.find((x) => x.name === name);
-          expect(t && String(t.error ?? "").includes("사이드 패널에서"), `${name}는 고정 문구로 거절(${String(t?.error ?? "결과 없음").slice(0, 60)})`);
+          const ts = r.tools.filter((x) => x.name === name);
+          expect(ts.length === 2, `${name} 결과 2개(${ts.length})`);
+          for (const t of ts) expect(String(t.error ?? "").includes("사이드 패널에서"), `${name}는 고정 문구로 거절(${String(t?.error ?? "결과 없음").slice(0, 60)})`);
         }
         const toolNames = await h.sw.evaluate(() => (globalThis.__modelReqs ?? []).flatMap((q) => (q.body?.tools ?? []).map((t) => t.function?.name ?? t.name)));
         expect(toolNames.length > 0 && !toolNames.includes("read_other_tabs") && !toolNames.includes("read_links_in_tabs"), "모델에 주는 도구 목록에 두 도구가 없다");
