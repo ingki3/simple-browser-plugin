@@ -414,7 +414,7 @@ const maskForSend = async (text: string) => (await maskStringForModel(text)).tex
 setKakaoSender({
   current: async () => {
     const r = await readQueued();
-    return r.alive && kakaoConnState(r.s, Date.now()) === "ok" ? r.s.epoch : null;
+    return r.alive && kakaoConnState(r.s, Date.now()) === "ok" ? { epoch: r.s.epoch, until: r.s.refreshExpiresAt } : null;
   },
   prepare: (text) => prepareKakaoSend({ read: readQueued, mask: maskForSend, now: () => Date.now() }, text),
   send: async (p, signal) => {

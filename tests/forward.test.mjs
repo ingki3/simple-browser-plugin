@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   createForwarder,
+  EXPIRY_CHECK_MS,
   FORWARD_REFUSED,
   forwardErrorText,
   forwardNote,
@@ -18,6 +19,7 @@ const WHYS = ["not_connected", "needs_login", "mask_failed", "mask_changed", "to
 function fakeSender(epoch = 1) {
   const f = {
     epoch,
+    until: null,
     prepared: [],
     sent: [],
     prepare: async (text) => ({ ok: true, prepared: { epoch: f.epoch, text } }),
@@ -27,7 +29,7 @@ function fakeSender(epoch = 1) {
   f.sender = {
     current: async () => {
       if (f.currentFails) throw new Error("읽기 실패");
-      return f.epoch;
+      return f.epoch === null ? null : { epoch: f.epoch, until: f.until };
     },
     prepare: async (text) => {
       f.prepared.push(text);
@@ -42,19 +44,41 @@ function fakeSender(epoch = 1) {
 }
 
 function setup({ telegram = fakeSender(), kakao = fakeSender() } = {}) {
-  const env = { telegram, kakao, tokens: 0, notified: 0, logs: [], held: 0, maxHeld: 0 };
+  const env = { telegram, kakao, tokens: 0, notified: 0, logs: [], held: 0, maxHeld: 0, now: 1_000_000, timers: new Set() };
   env.fw = createForwarder({
     sender: (ch) => env[ch]?.sender ?? null,
     max: { telegram: 80, kakao: 10 },
     newToken: () => `표식${++env.tokens}`,
     onTargets: () => env.notified++,
     log: (...a) => env.logs.push(a),
+    now: () => env.now,
+    later: (ms, fn) => {
+      const t = { at: env.now + ms, ms, fn };
+      env.timers.add(t);
+      return () => env.timers.delete(t);
+    },
     hold: () => {
       env.held++;
       env.maxHeld = Math.max(env.maxHeld, env.held);
     },
     release: () => env.held--,
   });
+  // 시각을 to까지 옮기며 그 사이 타이머를 차례로 부른다. 부른 횟수를 돌려준다.
+  env.advance = async (to) => {
+    let fired = 0;
+    for (;;) {
+      const next = [...env.timers].filter((t) => t.at <= to).sort((a, b) => a.at - b.at)[0];
+      if (!next) break;
+      env.timers.delete(next);
+      env.now = Math.max(env.now, next.at);
+      next.fn();
+      fired++;
+      if (next.ms < EXPIRY_CHECK_MS) await tick();
+    }
+    env.now = to;
+    await tick();
+    return fired;
+  };
   env.req = (channel = "telegram", over = {}) => ({ kind: "forward_send", channel, token: env.fw.targets()[channel], messageId: "m1", text: "안녕", ...over });
   return env;
 }
@@ -141,6 +165,117 @@ test("준비하는 사이 표식이 새 세대로 바뀌어도 누른 때의 세
   const r = await env.fw.forward(env.req());
   assert.equal(r.error, forwardErrorText("telegram", "connection_changed"));
   assert.deepEqual(env.telegram.sent, []);
+});
+
+test("표식 확인 뒤 준비가 기다리는 사이 다시 로그인하면 미연결이 아니라 연결이 바뀐 것으로 안내한다", async () => {
+  for (const ch of CHANNELS) {
+    for (const why of ["not_connected", "needs_login"]) {
+      const env = setup();
+      await env.fw.refresh();
+      const req = env.req(ch);
+      env[ch].prepare = async () => {
+        env[ch].epoch = 2;
+        return { ok: false, why };
+      };
+      assert.equal((await env.fw.forward(req)).error, forwardErrorText(ch, "connection_changed"), `${ch} ${why}`);
+      assert.deepEqual(env[ch].sent, []);
+      await tick();
+      assert.ok(env.fw.targets()[ch] && env.fw.targets()[ch] !== req.token, "버튼은 새 연결을 가리킨다");
+    }
+  }
+});
+
+test("준비가 기다리는 사이 연결이 끊겨 지금 연결이 없으면(읽지 못해도) 미연결로 안내한다", async () => {
+  for (const ch of CHANNELS) {
+    for (const lose of [(s) => (s.epoch = null), (s) => (s.currentFails = true)]) {
+      const env = setup();
+      await env.fw.refresh();
+      env[ch].prepare = async () => {
+        lose(env[ch]);
+        return { ok: false, why: "not_connected" };
+      };
+      assert.equal((await env.fw.forward(env.req(ch))).error, forwardErrorText(ch, "not_connected"));
+      assert.deepEqual(env[ch].sent, []);
+      await tick();
+      assert.equal(env.fw.targets()[ch], null);
+    }
+  }
+});
+
+test("기한이 되면 저장소 변화·전송 시도 없이 표식을 거두고, 직전에 누른 요청에는 로그인 만료를 알린다", async () => {
+  const env = setup();
+  env.kakao.until = env.now + 5000;
+  await env.fw.refresh();
+  const req = env.req("kakao");
+  assert.deepEqual(Object.keys(env.fw.targets()), ["telegram", "kakao"]);
+  assert.ok(!JSON.stringify(env.fw.targets()).includes(String(env.kakao.until)), "시각은 넘기지 않는다");
+  await env.advance(env.now + 4999);
+  assert.equal(env.fw.targets().kakao, req.token);
+  assert.equal(env.notified, 1);
+  await env.advance(env.now + 1);
+  assert.equal(env.fw.targets().kakao, null);
+  assert.ok(env.fw.targets().telegram, "다른 매체는 그대로");
+  assert.equal(env.notified, 2);
+  assert.equal(env.timers.size, 0, "기한이 있는 표식이 없으면 타이머도 없다");
+  assert.equal(env.held, 0);
+  assert.equal(env.maxHeld, 0, "기다리는 동안 워커를 붙잡지 않는다");
+  for (let i = 0; i < 2; i++) assert.equal((await env.fw.forward(req)).error, forwardErrorText("kakao", "needs_login"));
+  assert.deepEqual([env.kakao.prepared, env.kakao.sent], [[], []]);
+  // 다시 로그인하면 옛 표식은 다시 "연결이 바뀜"이다.
+  env.kakao.epoch = 2;
+  env.kakao.until = null;
+  await env.fw.refresh();
+  assert.equal((await env.fw.forward(req)).error, forwardErrorText("kakao", "connection_changed"));
+});
+
+test("기한이 setTimeout 상한보다 멀어도 바로 실행되어 되풀이되지 않고, 끊어 기다리는 동안 다시 읽지 않는다", async () => {
+  const env = setup();
+  const day = 86_400_000;
+  env.kakao.until = env.now + 60 * day;
+  await env.fw.refresh();
+  assert.equal(env.timers.size, 1);
+  assert.ok([...env.timers][0].ms <= EXPIRY_CHECK_MS && EXPIRY_CHECK_MS < 2 ** 31 - 1);
+  const fired = await env.advance(env.now + day);
+  assert.equal(fired, day / EXPIRY_CHECK_MS);
+  assert.equal(env.notified, 1, "시각만 보고 저장소는 다시 읽지 않는다");
+  assert.equal(env.timers.size, 1, "타이머는 늘 하나");
+  await env.advance(env.kakao.until);
+  assert.equal(env.fw.targets().kakao, null);
+  assert.equal(env.timers.size, 0);
+});
+
+test("기한이 늘면(토큰 갱신) 같은 표식으로 새 기한까지, 잠들어 늦게 깨면 그때 바로 거둔다", async () => {
+  const env = setup();
+  env.kakao.until = env.now + 5000;
+  await env.fw.refresh();
+  const token = env.fw.targets().kakao;
+  env.kakao.until = env.now + 500_000;
+  await env.fw.refresh();
+  assert.equal(env.timers.size, 1);
+  await env.advance(env.now + 100_000);
+  assert.equal(env.fw.targets().kakao, token);
+  // 타이머가 잠든 시간을 세지 않아 기한보다 훨씬 늦게 불린 경우.
+  env.now += 10_000_000;
+  const [t] = env.timers;
+  env.timers.delete(t);
+  t.fn();
+  await tick();
+  assert.equal(env.fw.targets().kakao, null);
+  assert.equal(env.timers.size, 0);
+});
+
+test("워커가 다시 떠 새로 읽을 때: 기한이 남았으면 다시 기다리고, 이미 지났으면 처음부터 null", async () => {
+  const kakao = fakeSender();
+  kakao.until = 1_000_000 + 5000;
+  const a = setup({ kakao });
+  await a.fw.refresh();
+  assert.ok(a.fw.targets().kakao);
+  assert.equal(a.timers.size, 1);
+  kakao.until = 1_000_000;
+  const b = setup({ kakao });
+  await b.fw.refresh();
+  assert.equal(b.fw.targets().kakao, null);
+  assert.equal(b.timers.size, 0);
 });
 
 test("저장소가 바뀌지 않은 만료: 이유를 돌려주고 표식을 지운다", async () => {

@@ -136,9 +136,15 @@ export function parseForwardRequest(raw: unknown): ForwardRequest | null {
 
 export type ForwardResponse = { ok: true; data: { parts: number } } | { ok: false; error: string };
 
-// 매체의 보내기 함수(background/telegramSender.ts·kakaoSender.ts에 등록된 것). current: 지금 보낼 수 있는 연결의 세대, 아니면 null.
+// 지금 보낼 수 있는 연결. until: 저장소가 바뀌지 않아도 끝나는 시각(카카오 로그인 기한), 없으면 null. 패널에는 넘기지 않는다.
+export interface ForwardConn {
+  epoch: number;
+  until: number | null;
+}
+
+// 매체의 보내기 함수(background/telegramSender.ts·kakaoSender.ts에 등록된 것). current: 지금 보낼 수 있는 연결, 아니면 null.
 export interface ForwardSender {
-  current(): Promise<number | null>;
+  current(): Promise<ForwardConn | null>;
   prepare(text: string): Promise<{ ok: true; prepared: { epoch: number } } | { ok: false; why: ForwardWhy }>;
   send(prepared: { epoch: number }, signal: AbortSignal): Promise<{ ok: true; parts: number } | { ok: false; why: ForwardWhy; sent: number }>;
 }
@@ -152,6 +158,9 @@ export interface ForwarderDeps {
   onTargets(): void;
   // 매체·결과 코드·확인한 조각 수만 넘긴다(글·글자 수·말풍선 id는 넘기지 않는다).
   log(channel: ForwardChannel, result: string, parts: number): void;
+  now(): number;
+  // ms 뒤에 fn을 부른다. 돌려준 함수로 취소한다.
+  later(ms: number, fn: () => void): () => void;
   // 보내는 동안 워커를 붙잡는다.
   hold(): void;
   release(): void;
@@ -164,24 +173,59 @@ export interface Forwarder {
   forward(raw: unknown): Promise<ForwardResponse>;
 }
 
+// 기한을 한 번에 기다리는 최대 시간. setTimeout은 약 24.8일을 넘으면 바로 실행되고, 컴퓨터가 잠든 시간은 세지 않을 수 있어
+// 짧게 끊어 시각을 다시 본다(메모리의 시각만 비교하고 저장소·확장 API는 부르지 않는다 — 워커의 유휴 타이머를 되돌리지 않게).
+export const EXPIRY_CHECK_MS = 60_000;
+
 export function createForwarder(deps: ForwarderDeps): Forwarder {
-  const marks: Record<ForwardChannel, { token: string; epoch: number } | null> = { telegram: null, kakao: null };
+  const marks: Record<ForwardChannel, { token: string; epoch: number; until: number | null } | null> = { telegram: null, kakao: null };
+  // 기한이 지나 거둔 표식. 버튼이 사라지기 직전에 누른 요청에 "연결이 바뀜" 대신 로그인 만료를 알린다.
+  const lapsed: Record<ForwardChannel, string | null> = { telegram: null, kakao: null };
   const serial = createSerial();
   // 보내는 중인 말풍선(매체와 관계없이 하나씩). 메모리에만 두며, 워커가 내려가면 함께 사라진다(이어 보내지 않는다).
   const inFlight = new Set<string>();
 
-  const refresh = () =>
+  const expired = (c: { until: number | null }) => c.until !== null && c.until <= deps.now();
+
+  // 지금 보낼 수 있는 연결. 없거나 읽지 못하거나 기한이 지났으면 null.
+  async function currentConn(ch: ForwardChannel): Promise<ForwardConn | null> {
+    try {
+      const c = await deps.sender(ch)?.current();
+      return c && !expired(c) ? c : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // 가장 이른 기한에 맞춰 표식을 다시 읽는다. 기한이 있는 표식이 없으면 타이머를 두지 않는다.
+  let cancelWatch: (() => void) | null = null;
+  function watchExpiry(): void {
+    cancelWatch?.();
+    cancelWatch = null;
+    const ends = FORWARD_CHANNELS.flatMap((ch) => marks[ch]?.until ?? []);
+    if (!ends.length) return;
+    const left = Math.max(0, Math.min(...ends) - deps.now());
+    cancelWatch = deps.later(Math.min(left, EXPIRY_CHECK_MS), () => {
+      cancelWatch = null;
+      if (FORWARD_CHANNELS.some((ch) => marks[ch] && expired(marks[ch]))) void refresh();
+      else watchExpiry();
+    });
+  }
+
+  const refresh = (): Promise<void> =>
     serial(async () => {
       for (const ch of FORWARD_CHANNELS) {
-        let epoch: number | null = null;
-        try {
-          epoch = (await deps.sender(ch)?.current()) ?? null;
-        } catch {
-          epoch = null;
+        const conn = await currentConn(ch);
+        const old = marks[ch];
+        if (conn) {
+          marks[ch] = { token: old?.epoch === conn.epoch ? old.token : deps.newToken(), ...conn };
+          lapsed[ch] = null;
+        } else {
+          if (old && expired(old)) lapsed[ch] = old.token;
+          marks[ch] = null;
         }
-        if (epoch === null) marks[ch] = null;
-        else if (marks[ch]?.epoch !== epoch) marks[ch] = { token: deps.newToken(), epoch };
       }
+      watchExpiry();
       deps.onTargets();
     });
 
@@ -200,6 +244,7 @@ export function createForwarder(deps: ForwarderDeps): Forwarder {
     if (!sender) return fail("not_connected");
     // 버튼을 보인 그 연결인지. 표식의 세대는 지금 붙잡아 둔다(아래에서 기다리는 사이 표식이 새 세대로 바뀔 수 있다).
     const mark = marks[channel];
+    if (!mark && lapsed[channel] === req.token) return fail("needs_login");
     if (!mark || mark.token !== req.token) return fail("connection_changed");
     const epoch = mark.epoch;
     let p: Awaited<ReturnType<ForwardSender["prepare"]>>;
@@ -208,7 +253,14 @@ export function createForwarder(deps: ForwarderDeps): Forwarder {
     } catch {
       return fail("prepare_failed");
     }
-    if (!p.ok) return fail(p.why);
+    if (!p.ok) {
+      // 표식을 확인한 뒤 다른 연결로 바뀌면 준비 함수는 옛 연결만 보고 미연결이라고 한다. 지금 연결이 있고 세대가 다르면 바뀐 것이다.
+      if (p.why === "not_connected" || p.why === "needs_login") {
+        const now = await currentConn(channel);
+        if (now && now.epoch !== epoch) return fail("connection_changed");
+      }
+      return fail(p.why);
+    }
     if (p.prepared.epoch !== epoch) return fail("connection_changed");
     try {
       const r = await sender.send(p.prepared, new AbortController().signal);

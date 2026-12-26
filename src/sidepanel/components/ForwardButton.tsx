@@ -16,6 +16,9 @@ export function ForwardButton({ messageId, label, sending }: { messageId: string
   const pickRef = useRef<HTMLSpanElement | null>(null);
   const pickId = useId();
 
+  // 연결 구성이 원래대로 돌아와도 저절로 다시 펼치지 않는다.
+  useEffect(() => setOpenKey(null), [key]);
+
   useEffect(() => {
     if (open) pickRef.current?.scrollIntoView({ block: "nearest" });
   }, [open]);

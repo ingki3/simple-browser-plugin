@@ -20,11 +20,18 @@ export const forwarder = createForwarder({
   newToken: () => crypto.randomUUID(),
   onTargets: () => listener(),
   log: (ch, result, parts) => debugLog("ui:forward", `${ch} · ${result} · ${parts}개`, result === "ok" ? "info" : "warn"),
+  now: () => Date.now(),
+  // 타이머는 워커의 유휴 종료를 막지 않는다. 워커가 내려가면 함께 사라지고, 다시 연결한 화면이 표식을 다시 읽게 하면서 새로 건다.
+  later: (ms, fn) => {
+    const t = setTimeout(fn, ms);
+    return () => clearTimeout(t);
+  },
   hold: beginKeepalive,
   release: endKeepalive,
 });
 
-// 연결·해제·토큰 바꾸기·로그인 끝남은 두 저장 키에 남는다. 값은 보지 않고 다시 읽기만 한다.
+// 연결·해제·토큰 바꾸기·보내다 알게 된 로그인 끝남은 두 저장 키에 남는다. 값은 보지 않고 다시 읽기만 한다.
+// 저장소가 바뀌지 않는 만료(카카오 로그인 기한 지남)는 forwarder가 시각에 맞춰 다시 읽는다.
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && (changes.telegram || changes.kakao)) void forwarder.refresh();
 });

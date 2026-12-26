@@ -63,6 +63,12 @@ const waitStatus = (bubble, part, timeoutMs = 8000) =>
     label: `전달 결과 '${part}'`,
     detail: async () => ((await bubble.locator(".forward-status").count()) ? await statusText(bubble) : "표시 없음"),
   });
+// 카카오 로그인 기한을 ms 뒤로 맞춘다(그 뒤로 저장소는 바뀌지 않는다).
+const expireKakaoIn = (h, ms) =>
+  h.sw.evaluate(async (after) => {
+    const { kakao } = await chrome.storage.local.get("kakao");
+    await chrome.storage.local.set({ kakao: { ...kakao, refreshExpiresAt: Date.now() + after } });
+  }, ms);
 const waitButtons = (page, n) => waitUntil(async () => (await page.locator(".forward-btn").count()) === n, { label: `전달 버튼 ${n}개`, detail: async () => String(await page.locator(".forward-btn").count()) });
 
 // 매체를 연결하고 대화를 팝업 창으로 옮긴 뒤 fn을 부른다. 끝나면 붙잡은 응답·팝업·identity 대역을 정리한다.
@@ -144,6 +150,16 @@ export default [
       await waitUntil(async () => !(await popup.locator(".forward-pick").count()), { label: "해제하면 접힘" });
       await answer(popup).locator(".forward-btn").click();
       expect((await popup.locator(".forward-pick").allInnerTexts()).join() === "카카오톡", "남은 매체만");
+      // 펼친 채 구성이 바뀌었다가 원래대로 돌아온다(카카오만 → 둘 → 카카오만).
+      const linked = () => ask(h, { kind: "telegram_status" }).then((r) => r.data.connected);
+      await connectTelegram(h);
+      await waitUntil(async () => (await popup.locator(".forward-pick").count()) === 0, { label: "구성이 바뀌면 접힘" });
+      await ask(h, { kind: "telegram_disconnect" });
+      await waitUntil(async () => !(await linked()), { label: "텔레그램 해제" });
+      await sleep(500);
+      expect((await popup.locator(".forward-btn").count()) === 2 && (await popup.locator(".forward-pick").count()) === 0, "원래 구성으로 돌아와도 저절로 펼쳐지지 않음");
+      await answer(popup).locator(".forward-btn").click();
+      expect((await popup.locator(".forward-pick").allInnerTexts()).join() === "카카오톡", "다시 누르면 펼쳐짐");
       await opt.evaluate(() => chrome.runtime.sendMessage({ kind: "kakao_disconnect" }));
       await waitButtons(popup, 0);
     }),
@@ -357,18 +373,25 @@ export default [
       });
       await opt.evaluate(() => chrome.runtime.sendMessage({ kind: "kakao_connect" }));
       await waitButtons(popup, 2);
-      await clearSent(h);
-      const until = await h.sw.evaluate(async () => {
-        const { kakao } = await chrome.storage.local.get("kakao");
-        const at = Date.now() + 2500;
-        await chrome.storage.local.set({ kakao: { ...kakao, refreshExpiresAt: at } });
-        return at;
-      });
-      await sleep(Math.max(0, until - Date.now()) + 200);
-      expect((await popup.locator(".forward-btn").count()) === 2, "저장소가 바뀌지 않아 버튼은 아직 보임");
       await pick(mine(popup), "카카오톡");
-      await waitStatus(mine(popup), "카카오 로그인이 만료되어 보내지 못했습니다.");
+      await waitStatus(mine(popup), "카카오톡으로 보냈습니다.");
+      const req = (await requests(popup)).at(-1);
+      await clearSent(h);
+      await expireKakaoIn(h, 2500);
+      await sleep(500);
+      expect((await popup.locator(".forward-btn").count()) === 2, "기한 전에는 보임");
+      await answer(popup).locator(".forward-btn").click();
+      const writes = await h.sw.evaluate(() => {
+        globalThis.__kkWrites = 0;
+        chrome.storage.onChanged.addListener((c) => void (c.kakao && globalThis.__kkWrites++));
+        return globalThis.__kkWrites;
+      });
       await waitButtons(popup, 0);
+      expect((await popup.locator(".forward-pick").count()) === 0, "펼친 목록도 사라짐");
+      expect(writes === 0 && (await h.sw.evaluate(() => globalThis.__kkWrites)) === 0, "저장소 변화·전송 시도 없이 사라짐");
+      // 버튼이 사라지기 직전에 누른 것과 같은 요청(만료 직후 도착).
+      const late = await popup.evaluate((m) => chrome.runtime.sendMessage(m), req);
+      expect(late?.ok === false && late.error.includes("카카오 로그인이 만료되어 보내지 못했습니다."), `만료 직후 요청 거절(${JSON.stringify(late)})`);
       expect((await kkTexts(h)).length === 0, "전송 0");
     }),
   },
@@ -417,6 +440,9 @@ export default [
       const cdp = await h.ctx.browser().newBrowserCDPSession();
       const { targetInfos } = await cdp.send("Target.getTargets");
       const targetId = targetInfos.find((t) => t.type === "service_worker" && t.url.includes(h.extId)).targetId;
+      // 다시 뜬 워커가 남은 기한을 스스로 이어 보는지도 함께 본다.
+      const expiresAt = Date.now() + 12_000;
+      await expireKakaoIn(h, 12_000);
       await cdp.send("Target.closeTarget", { targetId });
       await waitStatus(answer(popup), "보냈는지 알 수 없습니다.", 15_000);
       // 다시 뜬 워커는 대상 id가 같고 Playwright가 새로 잡지 않는다 — 이 시나리오(격리)의 남은 확인은 직접 붙어서 한다.
@@ -424,6 +450,8 @@ export default [
       const ev = await attach(cdp, targetId);
       await waitUntil(() => ev(`globalThis.__kk === undefined && (globalThis.__sbpPorts?.surfaces().length ?? 0) > 0`), { timeoutMs: 15_000, label: "워커가 다시 뜨고 패널이 다시 연결" });
       h.sw = { evaluate: (fn, arg) => ev(`(${fn})(${JSON.stringify(arg) ?? ""})`) };
+      await waitButtons(popup, 2);
+      expect(Date.now() < expiresAt, "기한 전에 다시 보임");
       // 새 워커의 요청은 밖으로 나가지 않게 기록만 한다.
       await h.sw.evaluate(() => {
         globalThis.__after = [];
@@ -435,6 +463,8 @@ export default [
       await sleep(3000);
       expect((await h.sw.evaluate(() => globalThis.__after.length)) === 0, "이어 보내지 않음");
       expect((await answer(popup).locator(".forward-status.failed").count()) === 1, "안내가 남음");
+      await waitUntil(async () => (await popup.locator(".forward-btn").count()) === 0, { timeoutMs: 15_000, label: "다시 뜬 워커에서도 기한이 되면 버튼이 사라짐" });
+      expect(Date.now() >= expiresAt, "기한보다 먼저 사라지지 않음");
     },
   },
   {
