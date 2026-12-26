@@ -1563,6 +1563,65 @@ body,
   gap: 8px;
 }
 
+/* 말풍선 아래 동작 줄: 전달(#353)·이 페이지에서 제안(#173). 제안 폼은 줄 전체를 차지해 다음 줄로 내려간다. */
+.bubble-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  width: 100%;
+}
+
+.bubble-actions:empty {
+  display: none;
+}
+
+.msg-user .bubble-actions {
+  justify-content: flex-end;
+}
+
+.forward,
+.forward-picker {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+}
+
+.forward-pick {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 11px;
+  color: var(--fg);
+  background: var(--bg-alt);
+  cursor: pointer;
+}
+
+.forward-pick:hover {
+  border-color: var(--primary);
+}
+
+.link-btn[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.forward-status {
+  max-width: 100%;
+  font-size: 11px;
+  color: var(--fg-muted);
+  overflow-wrap: anywhere;
+}
+
+.msg-user .forward-status {
+  text-align: right;
+}
+
+.forward-status.failed {
+  color: var(--warn);
+}
+
 /* 페이지 제안(#173) */
 .link-btn {
   background: none;

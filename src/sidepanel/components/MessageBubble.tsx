@@ -9,6 +9,7 @@ import { ToolResultCard } from "./ToolResultCard";
 import { PageOfferCard } from "./PageOfferCard";
 import { HopLimitCard } from "./HopLimitCard";
 import { SuggestFromMessage } from "./SuggestFromMessage";
+import { ForwardButton, ForwardStatus } from "./ForwardButton";
 
 interface Props {
   message: ChatMessage;
@@ -35,7 +36,11 @@ export function MessageBubble({ message, onApprove, onCancel, showThinking, onOp
       return (
         <div className="msg msg-user">
           <div className="bubble bubble-user">{message.text}</div>
-          {suggestEnabled && <SuggestFromMessage text={message.text} />}
+          <div className="bubble-actions">
+            {message.text.trim() && <ForwardButton messageId={message.id} label={KO.forwardUserLabel} sending={message.forward?.state === "sending"} />}
+            {suggestEnabled && <SuggestFromMessage text={message.text} />}
+          </div>
+          <ForwardStatus note={message.forward} />
         </div>
       );
     case "assistant_text": {
@@ -53,6 +58,12 @@ export function MessageBubble({ message, onApprove, onCancel, showThinking, onOp
               <StreamingText text={message.text} streaming={message.streaming} />
             </div>
           )}
+          {!message.streaming && message.text.trim() && (
+            <div className="bubble-actions">
+              <ForwardButton messageId={message.id} label={KO.forwardAnswerLabel} sending={message.forward?.state === "sending"} />
+            </div>
+          )}
+          <ForwardStatus note={message.forward} />
         </div>
       );
     }

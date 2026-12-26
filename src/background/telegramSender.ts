@@ -4,6 +4,8 @@
 import { ownSendErrorText, type OwnSendOutcome, type OwnSendWhy, type PreparedOwnSend } from "@/lib/telegram";
 
 export interface TelegramSender {
+  // 지금 보낼 수 있는 연결의 세대, 아니면 null(말풍선 전달 버튼, #353).
+  current(): Promise<number | null>;
   prepare(text: string): Promise<{ ok: true; prepared: PreparedOwnSend; chatLabel: string } | { ok: false; why: OwnSendWhy }>;
   send(p: PreparedOwnSend, signal: AbortSignal): Promise<OwnSendOutcome>;
 }
@@ -12,6 +14,11 @@ let sender: TelegramSender | null = null;
 
 export function setTelegramSender(s: TelegramSender): void {
   sender = s;
+}
+
+// 말풍선 전달(#353, forward.ts)이 도구와 같은 준비·보내기 함수를 쓴다. 준비 정보는 그 호출 안에만 있고 아래 목록(도구 호출용)에 넣지 않는다.
+export function telegramSender(): TelegramSender | null {
+  return sender;
 }
 
 // 카드가 떠 있는 호출의 준비 정보. 실행·취소에서 지운다. 끝나지 않고 버려진 턴(중단·새 대화)의 것은 오래된 것부터 밀어낸다.

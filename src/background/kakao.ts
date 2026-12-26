@@ -13,6 +13,7 @@ import {
   KAKAO_TEST_TEXT,
   KAKAO_TOKEN_URL,
   kakaoAuthorizeUrl,
+  kakaoConnState,
   kakaoErrorCode,
   memoBody,
   kakaoUserOk,
@@ -411,6 +412,10 @@ function partDeps(epoch: number, conn: AbortSignal): KakaoPartDeps {
 const maskForSend = async (text: string) => (await maskStringForModel(text)).text;
 
 setKakaoSender({
+  current: async () => {
+    const r = await readQueued();
+    return r.alive && kakaoConnState(r.s, Date.now()) === "ok" ? r.s.epoch : null;
+  },
   prepare: (text) => prepareKakaoSend({ read: readQueued, mask: maskForSend, now: () => Date.now() }, text),
   send: async (p, signal) => {
     const r = await runKakaoSend({ read: readQueued, mask: maskForSend, parts: partDeps(p.epoch, p.conn) }, p, signal);

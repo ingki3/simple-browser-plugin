@@ -11,6 +11,7 @@ import {
   backoffMs,
   checkPairing,
   MASK_FAILED_TEXT,
+  connected,
   newAskId,
   parseAskCallback,
   TELEGRAM_ASK_TTL_MS,
@@ -783,6 +784,11 @@ const maskForSend = async (text: string) => (await maskStringForModel(text)).tex
 // 패널 요청 결과를 연결한 채팅으로 보내기(send_to_telegram, #210). 받는 곳은 저장된 chatId뿐이다(매개변수 없음).
 // 준비(미리보기)와 실행 모두 저장 큐를 거쳐 읽고 연결 세대·신호를 확인한다(lib/telegram.ts prepareOwnSend·runPreparedSend).
 setTelegramSender({
+  current: async () => {
+    await recovered;
+    const r = await readQueued();
+    return r.alive && connected(r.s) ? r.s.epoch : null;
+  },
   prepare: async (text) => {
     await recovered;
     return prepareOwnSend({ read: readQueued, mask: maskForSend }, text);

@@ -123,5 +123,10 @@ export const KO = {
   close: "닫기",
   streamingLabel: "응답 생성 중…",
   thinkingLabel: "생각 중…",
+  // 말풍선 전달(#353).
+  forward: "전달",
+  forwardAnswerLabel: "이 답 전달",
+  forwardUserLabel: "내 요청 전달",
+  forwardPickLabel: "전달할 곳",
 };
 
