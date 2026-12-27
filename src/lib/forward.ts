@@ -136,15 +136,12 @@ export function parseForwardRequest(raw: unknown): ForwardRequest | null {
 
 export type ForwardResponse = { ok: true; data: { parts: number } } | { ok: false; error: string };
 
-// 지금 보낼 수 있는 연결. until: 저장소가 바뀌지 않아도 끝나는 시각(카카오 로그인 기한), 없으면 null. 패널에는 넘기지 않는다.
-export interface ForwardConn {
-  epoch: number;
-  until: number | null;
-}
+// 지금 보낼 수 있는 연결, 아니면 그 이유. until: 저장소가 바뀌지 않아도 끝나는 시각(카카오 로그인 기한), 없으면 null. 패널에는 넘기지 않는다.
+export type ForwardConnState = { ok: true; epoch: number; until: number | null } | { ok: false; why: "not_connected" | "needs_login" };
 
-// 매체의 보내기 함수(background/telegramSender.ts·kakaoSender.ts에 등록된 것). current: 지금 보낼 수 있는 연결, 아니면 null.
+// 매체의 보내기 함수(background/telegramSender.ts·kakaoSender.ts에 등록된 것). current: 지금 연결의 상태.
 export interface ForwardSender {
-  current(): Promise<ForwardConn | null>;
+  current(): Promise<ForwardConnState>;
   prepare(text: string): Promise<{ ok: true; prepared: { epoch: number } } | { ok: false; why: ForwardWhy }>;
   send(prepared: { epoch: number }, signal: AbortSignal): Promise<{ ok: true; parts: number } | { ok: false; why: ForwardWhy; sent: number }>;
 }
@@ -154,7 +151,7 @@ export interface ForwarderDeps {
   // 원문 상한(가리기 전 길이). 가린 뒤의 상한은 보내기 함수가 따로 본다.
   max: Record<ForwardChannel, number>;
   newToken(): string;
-  // 표식을 다시 읽은 뒤(바뀌지 않았어도) 부른다.
+  // 매체 하나의 표식을 다시 읽을 때마다(바뀌지 않았어도) 부른다.
   onTargets(): void;
   // 매체·결과 코드·확인한 조각 수만 넘긴다(글·글자 수·말풍선 id는 넘기지 않는다).
   log(channel: ForwardChannel, result: string, parts: number): void;
@@ -168,7 +165,7 @@ export interface ForwarderDeps {
 
 export interface Forwarder {
   targets(): ForwardTargets;
-  // 연결을 다시 읽어 표식을 맞춘다. 같은 세대면 같은 표식을 두고, 세대가 바뀌면 새로 만들고, 보낼 수 없으면 지운다.
+  // 연결을 다시 읽어 표식을 맞춘다(매체마다 따로 — 한 매체가 늦어도 다른 매체는 먼저 알린다). 같은 세대면 같은 표식을 두고, 세대가 바뀌면 새로 만들고, 보낼 수 없으면 지운다.
   refresh(): Promise<void>;
   forward(raw: unknown): Promise<ForwardResponse>;
 }
@@ -179,21 +176,20 @@ export const EXPIRY_CHECK_MS = 60_000;
 
 export function createForwarder(deps: ForwarderDeps): Forwarder {
   const marks: Record<ForwardChannel, { token: string; epoch: number; until: number | null } | null> = { telegram: null, kakao: null };
-  // 기한이 지나 거둔 표식. 버튼이 사라지기 직전에 누른 요청에 "연결이 바뀜" 대신 로그인 만료를 알린다.
-  const lapsed: Record<ForwardChannel, string | null> = { telegram: null, kakao: null };
-  const serial = createSerial();
+  // 같은 매체의 갱신은 한 줄로 세운다(늦게 끝난 옛 조회가 새 결과를 덮지 않게).
+  const serial = { telegram: createSerial(), kakao: createSerial() };
   // 보내는 중인 말풍선(매체와 관계없이 하나씩). 메모리에만 두며, 워커가 내려가면 함께 사라진다(이어 보내지 않는다).
   const inFlight = new Set<string>();
 
   const expired = (c: { until: number | null }) => c.until !== null && c.until <= deps.now();
 
-  // 지금 보낼 수 있는 연결. 없거나 읽지 못하거나 기한이 지났으면 null.
-  async function currentConn(ch: ForwardChannel): Promise<ForwardConn | null> {
+  // 지금 연결의 상태. 읽지 못하면 미연결, 읽는 사이 기한이 지났으면 로그인 만료로 본다.
+  async function connState(ch: ForwardChannel): Promise<ForwardConnState> {
     try {
-      const c = await deps.sender(ch)?.current();
-      return c && !expired(c) ? c : null;
+      const c = (await deps.sender(ch)?.current()) ?? { ok: false, why: "not_connected" };
+      return c.ok && expired(c) ? { ok: false, why: "needs_login" } : c;
     } catch {
-      return null;
+      return { ok: false, why: "not_connected" };
     }
   }
 
@@ -207,34 +203,30 @@ export function createForwarder(deps: ForwarderDeps): Forwarder {
     const left = Math.max(0, Math.min(...ends) - deps.now());
     cancelWatch = deps.later(Math.min(left, EXPIRY_CHECK_MS), () => {
       cancelWatch = null;
-      if (FORWARD_CHANNELS.some((ch) => marks[ch] && expired(marks[ch]))) void refresh();
+      const ended = FORWARD_CHANNELS.filter((ch) => marks[ch] && expired(marks[ch]));
+      if (ended.length) for (const ch of ended) void refreshOne(ch);
       else watchExpiry();
     });
   }
 
-  const refresh = (): Promise<void> =>
-    serial(async () => {
-      for (const ch of FORWARD_CHANNELS) {
-        const conn = await currentConn(ch);
-        const old = marks[ch];
-        if (conn) {
-          marks[ch] = { token: old?.epoch === conn.epoch ? old.token : deps.newToken(), ...conn };
-          lapsed[ch] = null;
-        } else {
-          if (old && expired(old)) lapsed[ch] = old.token;
-          marks[ch] = null;
-        }
-      }
+  const refreshOne = (ch: ForwardChannel): Promise<void> =>
+    serial[ch](async () => {
+      const c = await connState(ch);
+      const old = marks[ch];
+      marks[ch] = c.ok ? { token: old?.epoch === c.epoch ? old.token : deps.newToken(), epoch: c.epoch, until: c.until } : null;
       watchExpiry();
       deps.onTargets();
     });
+  const refresh = async (): Promise<void> => {
+    await Promise.all(FORWARD_CHANNELS.map(refreshOne));
+  };
 
   async function run(req: ForwardRequest): Promise<ForwardResponse> {
     const { channel } = req;
     const fail = (why: ForwardWhy, sent = 0): ForwardResponse => {
       deps.log(channel, why, sent);
       // 저장소가 바뀌지 않은 만료(카카오 로그인 기한 지남)도 버튼에 반영되게 다시 읽는다.
-      if (why === "needs_login" || why === "not_connected" || why === "connection_changed") void refresh();
+      if (why === "needs_login" || why === "not_connected" || why === "connection_changed") void refreshOne(channel);
       return { ok: false, error: forwardErrorText(channel, why, sent) };
     };
     if (!req.text.trim()) return fail("empty");
@@ -244,8 +236,11 @@ export function createForwarder(deps: ForwarderDeps): Forwarder {
     if (!sender) return fail("not_connected");
     // 버튼을 보인 그 연결인지. 표식의 세대는 지금 붙잡아 둔다(아래에서 기다리는 사이 표식이 새 세대로 바뀔 수 있다).
     const mark = marks[channel];
-    if (!mark && lapsed[channel] === req.token) return fail("needs_login");
-    if (!mark || mark.token !== req.token) return fail("connection_changed");
+    if (!mark || mark.token !== req.token) {
+      // 보내지 않는다. 지금 연결은 안내할 이유를 고르는 데만 쓴다(만료·해제로 표식이 먼저 거둬졌거나, 다른 연결로 바뀜).
+      const c = await connState(channel);
+      return fail(c.ok ? "connection_changed" : c.why);
+    }
     const epoch = mark.epoch;
     let p: Awaited<ReturnType<ForwardSender["prepare"]>>;
     try {
@@ -256,8 +251,8 @@ export function createForwarder(deps: ForwarderDeps): Forwarder {
     if (!p.ok) {
       // 표식을 확인한 뒤 다른 연결로 바뀌면 준비 함수는 옛 연결만 보고 미연결이라고 한다. 지금 연결이 있고 세대가 다르면 바뀐 것이다.
       if (p.why === "not_connected" || p.why === "needs_login") {
-        const now = await currentConn(channel);
-        if (now && now.epoch !== epoch) return fail("connection_changed");
+        const c = await connState(channel);
+        if (c.ok && c.epoch !== epoch) return fail("connection_changed");
       }
       return fail(p.why);
     }

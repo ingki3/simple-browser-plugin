@@ -1,12 +1,12 @@
 // send_to_kakao(#310)의 연결 지점. 도구 쪽(dispatcher·ChatAgent)은 여기만 부르고, kakao.ts가 준비·보내기 함수를 등록한다
 // (telegramSender.ts와 같은 등록식 — 도구 쪽이 네트워크·저장 모듈을 직접 불러오지 않게).
 // 준비 정보(원문·가린 글·연결 세대·연결 신호)는 호출(callId)마다 이 모듈 메모리에만 둔다. 실행 인자·패널·기록·모델 결과에는 싣지 않는다.
-import type { ForwardConn } from "@/lib/forward";
+import type { ForwardConnState } from "@/lib/forward";
 import { kakaoSendErrorText, type KakaoSendOutcome, type KakaoSendWhy, type PreparedKakaoSend } from "@/lib/kakao";
 
 export interface KakaoSender {
-  // 지금 보낼 수 있는 연결(세대·끝나는 시각), 아니면 null(말풍선 전달 버튼, #353).
-  current(): Promise<ForwardConn | null>;
+  // 지금 보낼 수 있는 연결(세대·끝나는 시각), 아니면 이유(말풍선 전달 버튼, #353).
+  current(): Promise<ForwardConnState>;
   prepare(text: string): Promise<{ ok: true; prepared: PreparedKakaoSend; parts: number } | { ok: false; why: KakaoSendWhy }>;
   send(p: PreparedKakaoSend, signal: AbortSignal): Promise<KakaoSendOutcome>;
 }

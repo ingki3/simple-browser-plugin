@@ -443,6 +443,13 @@ export default [
       // 다시 뜬 워커가 남은 기한을 스스로 이어 보는지도 함께 본다.
       const expiresAt = Date.now() + 12_000;
       await expireKakaoIn(h, 12_000);
+      // 옛 워커를 닫기 전부터 끝까지 브라우저에서 요청을 지켜본다 — 새 워커의 첫 줄이 보낸 것도 잡히고, 모두 막아 밖으로 나가지 않는다.
+      const outside = [];
+      cdp.on("Fetch.requestPaused", (e) => {
+        outside.push(e.request.url);
+        cdp.send("Fetch.failRequest", { requestId: e.requestId, errorReason: "BlockedByClient" }).catch(() => {});
+      });
+      await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "https://*" }] });
       await cdp.send("Target.closeTarget", { targetId });
       await waitStatus(answer(popup), "보냈는지 알 수 없습니다.", 15_000);
       // 다시 뜬 워커는 대상 id가 같고 Playwright가 새로 잡지 않는다 — 이 시나리오(격리)의 남은 확인은 직접 붙어서 한다.
@@ -452,19 +459,16 @@ export default [
       h.sw = { evaluate: (fn, arg) => ev(`(${fn})(${JSON.stringify(arg) ?? ""})`) };
       await waitButtons(popup, 2);
       expect(Date.now() < expiresAt, "기한 전에 다시 보임");
-      // 새 워커의 요청은 밖으로 나가지 않게 기록만 한다.
-      await h.sw.evaluate(() => {
-        globalThis.__after = [];
-        globalThis.fetch = async (u) => {
-          globalThis.__after.push(String(u));
-          throw new TypeError("Failed to fetch");
-        };
-      });
       await sleep(3000);
-      expect((await h.sw.evaluate(() => globalThis.__after.length)) === 0, "이어 보내지 않음");
+      expect(outside.length === 0, `이어 보내지 않음(${JSON.stringify(outside)})`);
       expect((await answer(popup).locator(".forward-status.failed").count()) === 1, "안내가 남음");
       await waitUntil(async () => (await popup.locator(".forward-btn").count()) === 0, { timeoutMs: 15_000, label: "다시 뜬 워커에서도 기한이 되면 버튼이 사라짐" });
       expect(Date.now() >= expiresAt, "기한보다 먼저 사라지지 않음");
+      expect(outside.length === 0, `끝까지 이어 보내지 않음(${JSON.stringify(outside)})`);
+      // 지켜보기가 새 워커에 실제로 걸려 있었는지(걸리지 않았으면 위 확인은 뜻이 없다).
+      const probe = "https://kapi.kakao.com/harness-probe";
+      const blocked = await h.sw.evaluate((u) => fetch(u).then(() => false, () => true), probe);
+      expect(blocked && outside.length === 1 && outside[0] === probe, `새 워커의 요청을 잡고 막음(${blocked}, ${JSON.stringify(outside)})`);
     },
   },
   {

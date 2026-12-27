@@ -787,7 +787,7 @@ setTelegramSender({
   current: async () => {
     await recovered;
     const r = await readQueued();
-    return r.alive && connected(r.s) ? { epoch: r.s.epoch, until: null } : null;
+    return r.alive && connected(r.s) ? { ok: true, epoch: r.s.epoch, until: null } : { ok: false, why: "not_connected" };
   },
   prepare: async (text) => {
     await recovered;
