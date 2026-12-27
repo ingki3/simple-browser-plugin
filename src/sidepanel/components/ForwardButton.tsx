@@ -63,7 +63,10 @@ export function ForwardButton({ messageId, label, sending }: { messageId: string
               key={ch}
               type="button"
               className="forward-pick"
-              onClick={() => {
+              onClick={(e) => {
+                // 연달아 누른 클릭의 뒤 클릭은 고른 것이 아니다 — [전달]을 두 번 누르는 사이 펼친 목록이 보이게 화면이 밀려
+                // 이 단추가 같은 자리에 올 수 있다. detail은 대상이 바뀌어도 이어 세고, 키보드는 0이다.
+                if (e.detail > 1) return;
                 close();
                 void forwardMessage(messageId, ch, token);
               }}

@@ -127,6 +127,10 @@ own policy: [OpenRouter](https://openrouter.ai/privacy), [OpenAI](https://openai
 - **KakaoTalk "send to me"**: when connected and the user asks in the panel to send a result to KakaoTalk, the text the AI wrote (auto sign-in
   values masked, up to 1000 characters) goes through Kakao's servers to the user's own "chat with myself". Connecting runs a Kakao login; the app
   keys and tokens are stored only in this browser.
+- **Forwarding a message bubble**: when Telegram or KakaoTalk is connected and the user presses [전달] (Forward) under a message bubble and picks where
+  to send it, the text of that bubble (the AI's answer or a request the user wrote; auto sign-in values masked, up to 8000 characters for Telegram and
+  1000 for KakaoTalk) goes right away to the same chat of the user's own as above. Because the user picks the text directly, it is not asked again in any run mode.
+  Bubbles the user does not forward are not sent.
 - **MCP**: final answers and approval questions (same scope as Telegram above) go through the local bridge on this computer (127.0.0.1, encrypted) to the AI tool the
   user registered. That tool may send them to its own AI service. If "ask via Telegram when the MCP client cannot ask" is on, those approval
   questions and the first 120 characters of the MCP request go to Telegram.

@@ -147,7 +147,92 @@ async function openSidePanel(h) {
   return attach(browser, id);
 }
 
+// [전달]을 같은 자리에서 연달아 누른다(실제 마우스 입력, 좌표는 처음 한 번만 잰다). 누른 순간마다 어디에 닿았는지 돌려준다.
+async function clickInPlace(page, btn, times) {
+  const b = await btn.boundingBox();
+  await page.evaluate(() => {
+    window.__hits = [];
+    window.__onHit ??= (e) => window.__hits.push({ cls: e.target.className, detail: e.detail });
+    document.addEventListener("click", window.__onHit, true);
+  });
+  await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+  for (let i = 1; i <= times; i++) {
+    await page.mouse.down({ clickCount: i });
+    await page.mouse.up({ clickCount: i });
+    await sleep(60);
+  }
+  await sleep(200);
+  return page.evaluate(() => window.__hits);
+}
+
+// 말풍선의 [전달]이 대화 목록의 보이는 아래 끝에 오게 스크롤한다(펼치면 화면이 밀리는 자리).
+const toBottomEdge = (btn) =>
+  btn.evaluate((el) => {
+    const list = el.closest(".message-list");
+    list.scrollTop += el.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom + 1;
+  });
+
+const inPlaceScenario = (which, names) => ({
+  name: `말풍선 전달: [전달]을 같은 자리에서 두 번·세 번 눌러도 보내지 않고, 한 번 클릭과 키보드로 고르면 한 번 보낸다(${names.join("·")})`,
+  run: inPopup(which, async (h, { popup, say }) => {
+    const name = names.at(-1);
+    let onPick = 0;
+    const check = async (bubble, label, edge) => {
+      const btn = bubble.locator(".forward-btn");
+      const picks = bubble.locator(".forward-pick");
+      const fold = async () => {
+        if (await picks.count()) await btn.click();
+        expect((await picks.count()) === 0, `${label}: 접힘`);
+      };
+      for (const times of [2, 3]) {
+        await fold();
+        if (edge) await toBottomEdge(btn);
+        await sleep(100);
+        const hits = await clickInPlace(popup, btn, times);
+        const at = `${label} ${times}번(${JSON.stringify(hits)})`;
+        expect(hits.length === times && hits[0].cls.includes("forward-btn"), `${at}: 모두 눌림`);
+        expect((await requests(popup)).length === 0 && (await bubble.locator(".forward-status").count()) === 0, `${at}: 보내지 않음`);
+        onPick += hits.filter((x) => x.cls === "forward-pick").length;
+      }
+      // 펼쳐도 [전달]의 가로 자리는 그대로다.
+      await fold();
+      const before = await btn.boundingBox();
+      await btn.click();
+      const after = await btn.boundingBox();
+      expect(Math.abs(before.x - after.x) < 0.5 && (await picks.count()) === names.length, `${label}: 펼쳐도 자리가 그대로(${before.x} → ${after.x})`);
+      await picks.filter({ hasText: name }).click();
+      await waitStatus(bubble, `${name}으로 보냈습니다`);
+      expect((await requests(popup)).length === 1, `${label}: 한 번 클릭은 한 번 보냄`);
+      for (const [i, key] of ["Enter", "Space"].entries()) {
+        await btn.focus();
+        await popup.keyboard.press(key);
+        for (let n = 0; n < names.length; n++) await popup.keyboard.press("Tab");
+        await popup.keyboard.press(key);
+        await waitUntil(async () => (await requests(popup)).length === i + 2, { label: `${label}: ${key}로 보냄` });
+        await waitStatus(bubble, `${name}으로 보냈습니다`);
+      }
+      await popup.evaluate(() => (window.__fwd.msgs = []));
+    };
+    for (const width of [320, 700]) {
+      await popup.setViewportSize({ width, height: 600 });
+      await say("짧은 답");
+      await check(mine(popup), `내 요청 ${width}px`, false);
+      await check(answer(popup), `답 ${width}px`, false);
+      await say(Array.from({ length: 40 }, (_, i) => `${i + 1}번째 줄`).join("\n\n"));
+      onPick = 0;
+      await check(mine(popup), `내 요청 ${width}px 아래 끝`, true);
+      await check(answer(popup), `답 ${width}px 대화 맨 아래`, true);
+      // 화면이 밀려 뒤 클릭이 실제로 매체 단추에 닿은 경우가 있어야 가드를 본 것이다.
+      expect(onPick > 0, `${width}px: 뒤 클릭이 매체 단추에 닿은 경우가 있음`);
+    }
+    const sent = await h.sw.evaluate(() => (globalThis.__tg?.sent.filter((m) => !m.reply_markup).length ?? 0) + (globalThis.__kk?.memo.length ?? 0));
+    expect(sent > 0, "정상 선택은 실제로 감");
+  }),
+});
+
 export default [
+  inPlaceScenario(["telegram"], ["텔레그램"]),
+  inPlaceScenario(["telegram", "kakao"], ["텔레그램", "카카오톡"]),
   {
     name: "말풍선 전달: 연결된 매체가 있을 때만 [전달]이 보이고, 연결·해제를 따라 나타나고 사라진다",
     run: inPopup([], async (h, { popup, say }) => {
