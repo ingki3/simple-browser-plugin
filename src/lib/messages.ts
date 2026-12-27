@@ -1,3 +1,4 @@
+import type { ForwardTargets } from "./forward";
 import type { RegionSpec } from "./repeatPlan";
 import type { UnrelatedDiag, ZeroDiag } from "./clickQuery";
 import type { ResumeMissing } from "./panelLink";
@@ -326,6 +327,9 @@ export type BgToPanel =
   | { kind: "assistant_chunk"; text: string }
   // 화면 상태(#349): 이 화면이 지금 대화를 맡는지. role popup이면 browserWindowId는 묶인 창. reason: 맡지 않는 이유.
   | { kind: "surface_state"; active: boolean; role: "popup" | "sidepanel" | "tab"; browserWindowId: number | null; reason?: "popup_open" | "detached" | "unknown_window" | "other_owner" }
+  // 말풍선 전달(#353): 매체마다 지금 보낼 수 있는 연결의 무작위 표식(보낼 수 없거나 이 화면이 받지 않으면 null).
+  // link: 이 연결의 무작위 표식(이 화면이 받지 않으면 null). 요청(forward_send)이 그대로 돌려준다.
+  | { kind: "forward_targets"; targets: ForwardTargets; link: string | null }
   // 옮기기(#349): 화면 상태를 보내도 된다 / 옮겼다 / 옮기지 못했다(대화는 이 화면에 그대로).
   | { kind: "move_ready"; conversationId: string }
   | { kind: "move_done"; conversationId: string }

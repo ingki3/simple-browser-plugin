@@ -1,6 +1,9 @@
 import { keepassxcAssociate, keepassxcForget, keepassxcStatus } from "./keepassxc";
 import { PORT_NAME, SETTINGS_KEY, type BgToPanel, type PanelToBg, type Settings, type ToolbarOpens } from "@/lib/messages";
 import { isPanelUrl, popupOwns, surfaceActive, surfaceBrowserWindow, surfaceKey, surfaceOf, validSnapshot, type Surface, type SurfaceSnapshot } from "@/lib/uiSurface";
+import { isPanelSender } from "@/lib/panelSender";
+import { FORWARD_REFUSED, NO_FORWARD_TARGETS } from "@/lib/forward";
+import { forwarder, onForwardTargets } from "./forward";
 import { bindingOfPopup, onBindingChange, openPopupWindow, panelUrl, pendingPopupOpens, popupOpening, setPopupOwner, popupBindings, popupOfBrowser, uiWindowsReady } from "./uiWindows";
 import { PARK_TTL_MS, ParkedConversations, prevDisconnectDetail, type PanelClose, type ResumeMissing } from "@/lib/panelLink";
 import { normalizeSettings } from "@/lib/settings";
@@ -136,6 +139,10 @@ interface PanelLink {
   active: () => boolean;
   // 화면 상태를 패널에 알린다.
   notifySurface: () => void;
+  // 말풍선 전달(#353) 요청이 이 연결의 화면에서 온 것이고, 지금 대화를 맡는 사이드 패널이나 팝업 창인지.
+  ownsForward: (linkToken: unknown, documentId: string | undefined) => boolean;
+  // 전달할 수 있는 연결의 표식을 패널에 알린다(쓸 수 없는 화면에는 빈 값).
+  notifyForward: () => void;
   // 그 브라우저 창에 팝업이 생겨 이 연결이 대화를 맡지 않게 됨(쉬던 대화는 멈춘다 — 다시 맡을 때 패널은 새 대화로 시작한다).
   yieldToPopup: () => void;
   // 묶음이 깨짐(팝업 연결만 — 묶인 창 닫힘·작업 탭이 다른 창으로 옮겨짐).
@@ -169,6 +176,10 @@ const MOVE_BUSY_MESSAGE = "작업이 끝난 뒤 옮길 수 있습니다.";
 let settleSeq = 0;
 const BROWSER_CLOSED = { title: "연결된 브라우저 창이 닫혔습니다", message: "이 팝업 창이 묶인 브라우저 창이 닫혀 진행 중이던 작업을 멈췄습니다. 이 창을 닫고 브라우저 창에서 다시 여세요." };
 const TAB_MOVED = { title: "작업을 멈췄습니다", message: "작업하던 탭이 다른 창으로 옮겨져 진행 중이던 작업을 멈췄습니다. 팝업 창이 묶인 브라우저 창에서 다시 요청해 주세요." };
+
+onForwardTargets(() => {
+  for (const l of panelLinks) l.notifyForward();
+});
 
 // 지금 열린 패널 연결(하네스가 끊김을 만들 때 쓴다). close: onDisconnect와 같은 정리(연결마다 한 번).
 const panelLinks = new Set<PanelLink>();
@@ -542,6 +553,13 @@ chrome.runtime.onConnect.addListener((port) => {
   const helloSeen = new Promise<void>((r) => (resolveHello = r));
   // 마지막으로 알린 화면 상태(같으면 다시 보내지 않는다).
   let lastNotified = "";
+  // 마지막으로 알린 전달 표식(#353). 연결의 첫 알림은 빈 값이어도 보낸다(다시 연결한 패널에 옛 표식이 남지 않게).
+  let lastForward: string | null = null;
+  // 이 연결의 표식(#353). 전달할 수 있는 화면에만 알려 준다. 사이드 패널은 문서 id를 브라우저가 알려 주지 않아(메시지·연결 모두)
+  // 이 값으로 어느 연결의 화면인지 가린다.
+  const forwardLink = crypto.randomUUID();
+  // 일반 탭에 연 패널 문서는 사용자가 쓰는 화면이 아니라 받지 않는다.
+  const canForward = () => surface !== null && surface.kind !== "tab" && isActive();
   // 화면 판정(소유·인계 받기 포함)이 끝났는지. 끝나기 전에는 화면 상태를 알리지 않는다(#349 — 인계 받을 팝업이 잠깐 "다른 화면"을 받지 않게).
   let surfaceSettled = false;
   // 연결을 받은 순서(같은 화면에서는 가장 나중 연결만 요청을 받는다 — 화면을 정하는 데 걸린 시간과 관계없이).
@@ -697,6 +715,7 @@ chrome.runtime.onConnect.addListener((port) => {
     surfaceSettled = true;
     // 같은 화면의 옛 연결은 이제 쉬니 함께 알린다.
     for (const l of panelLinks) l.notifySurface();
+    void forwarder.refresh();
   };
   // link를 만든 뒤에 시작한다(아래).
   let surfaceReady: Promise<void> = Promise.resolve();
@@ -954,7 +973,20 @@ chrome.runtime.onConnect.addListener((port) => {
     agent: () => agent,
     surface: () => surface,
     active: () => isActive(),
+    // 문서 id는 브라우저가 주면(탭·창) 연결을 연 문서와 같아야 하고, 사이드 패널은 양쪽 모두 없어야 한다.
+    ownsForward: (linkToken, documentId) => linkToken === forwardLink && documentId === (sender as { documentId?: string }).documentId && canForward(),
+    notifyForward: () => {
+      if (disconnected || !surfaceSettled) return;
+      const ok = canForward();
+      const targets = ok ? forwarder.targets() : NO_FORWARD_TARGETS;
+      const key = JSON.stringify([ok, targets]);
+      if (key === lastForward) return;
+      lastForward = key;
+      post({ kind: "forward_targets", targets, link: ok ? forwardLink : null });
+    },
     notifySurface: () => {
+      // 맡는지가 바뀌면 전달 표식도 바뀐다(옮기는 중에는 비운다).
+      link.notifyForward();
       // 옮기는 중·옮겨 받는 중에는 알리지 않는다(옛 패널은 옮기는 중, 새 팝업은 연결 중 — 끝나거나 그만두면 알린다).
       if (link.moving || !surfaceSettled || [...moves.values()].some((m) => m.claimedBy === link)) return;
       const m = surfaceStateMsg();
@@ -1065,6 +1097,22 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
       const b = wid !== undefined && sender.frameId === 0 ? bindingOfPopup(wid) : null;
       sendResponse({ ok: true, data: { browserWindowId: b && !b.detached ? b.browserWindowId : null } });
     })();
+    return true;
+  }
+
+  // 말풍선 전달(#353): 지금 대화를 맡는 사이드 패널·팝업 창의 문서가 보낸 것만 받는다. 설정 페이지·content script·웹 페이지·하위 프레임은
+  // 첫 판정에서, 일반 탭에 연 패널·대화를 맡지 않는 화면은 연결 목록(연결 표식·문서 id)에서 걸러진다.
+  if (m.kind === "forward_send") {
+    const documentId = (sender as { documentId?: string }).documentId;
+    const linkToken = (msg as { link?: unknown }).link;
+    const from = isPanelSender(sender, chrome.runtime.id, panelUrl()) && [...panelLinks].some((l) => l.ownsForward(linkToken, documentId));
+    if (!from) {
+      // 답을 먼저 보낸다(로그가 던져도 답은 가게).
+      sendResponse({ ok: false, error: FORWARD_REFUSED });
+      debugLog("ui:refused", "forward_send · 이 화면에서는 전달할 수 없음", "warn");
+      return false;
+    }
+    void forwarder.forward(msg).then(sendResponse);
     return true;
   }
 

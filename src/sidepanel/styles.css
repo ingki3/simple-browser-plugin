@@ -1563,6 +1563,80 @@ body,
   gap: 8px;
 }
 
+/* 말풍선 아래 동작 줄: 전달(#353)·이 페이지에서 제안(#173). 제안 폼은 줄 전체를 차지해 다음 줄로 내려간다. */
+.bubble-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  width: 100%;
+}
+
+.bubble-actions:empty {
+  display: none;
+}
+
+.msg-user .bubble-actions {
+  justify-content: flex-end;
+}
+
+/* 매체 목록은 단추 줄 바로 아래 따로 한 줄을 차지한다. 펼쳐도 [전달]이 움직이지 않아야 한다 — 그 자리에 매체 단추가 오면
+   두 번 누르기가 그대로 전송이 된다. 제안 폼은 그 아래. */
+.forward {
+  display: contents;
+}
+
+.forward-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  width: 100%;
+  order: 1;
+}
+
+.msg-user .forward-picker {
+  justify-content: flex-end;
+}
+
+.bubble-actions .suggest-from-msg {
+  order: 2;
+}
+
+.forward-pick {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 11px;
+  color: var(--fg);
+  background: var(--bg-alt);
+  cursor: pointer;
+}
+
+.forward-pick:hover {
+  border-color: var(--primary);
+}
+
+.link-btn[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.forward-status {
+  max-width: 100%;
+  font-size: 11px;
+  color: var(--fg-muted);
+  overflow-wrap: anywhere;
+}
+
+.msg-user .forward-status {
+  text-align: right;
+}
+
+.forward-status.failed {
+  color: var(--warn);
+}
+
 /* 페이지 제안(#173) */
 .link-btn {
   background: none;

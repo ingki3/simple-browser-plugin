@@ -4,6 +4,7 @@ import { PORT_NAME, type BgToPanel, type PanelToBg, type ToolName } from "@/lib/
 import { useChatStore, type ChatSnapshot } from "../state/chatStore";
 import { surfaceInfo, updateSurface } from "../surface";
 import { setDraftSender } from "../draftChannel";
+import { NO_FORWARD_TARGETS } from "@/lib/forward";
 import { SNAPSHOT_MAX_BYTES } from "@/lib/uiSurface";
 import { acceptResume, disconnectDetail, heartbeatLate, LostNotice, resumeNeeded, type DropSnapshot } from "@/lib/panelLink";
 
@@ -134,6 +135,9 @@ export function useChatSession() {
           }
           return;
         }
+        case "forward_targets":
+          s.setForwardTargets(msg.targets, msg.link);
+          return;
         case "draft_result": {
           const done = draftWaiters.get(msg.reqId);
           draftWaiters.delete(msg.reqId);
@@ -429,6 +433,8 @@ export function useChatSession() {
         // 연결이 끊기면 백그라운드가 대화 허락(#53)·맡긴 작업(#123)을 지운다(대화 기록은 같은 워커에서 다시 붙으면 이을 수 있다, #243).
         s.setChatGrants([]);
         s.setTaskActive(false);
+        // 전달 표식(#353)은 연결마다 다시 받는다.
+        s.setForwardTargets(NO_FORWARD_TARGETS, null);
         // 진행 중이던 턴은 백그라운드가 멈추고 버린다 — 응답 중 표시와 미결 카드를 닫아 다음 요청을 보낼 수 있게 한다.
         const busy = s.streaming || s.messages.some((m) => (m.type === "tool_pending" || m.type === "hop_limit") && m.resolved === null);
         if (busy) {

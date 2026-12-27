@@ -18,7 +18,7 @@ const TAB_POPUP_HIDDEN = "화면 앞에 있지 않아";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function setup(h, runMode = "ask") {
+export async function setup(h, runMode = "ask") {
   await h.settings({ runMode });
   await h.sw.evaluate(() => {
     globalThis.__realTabQuery = true;
@@ -26,7 +26,7 @@ async function setup(h, runMode = "ask") {
 }
 
 // 이 시나리오가 만든 팝업 창·일반 창을 닫는다(다음 시나리오의 패널이 다시 대화를 맡게). 패널 탭은 다시 연다.
-async function cleanup(h, extraWindows = []) {
+export async function cleanup(h, extraWindows = []) {
   await h.sw.evaluate(async (extra) => {
     for (const b of globalThis.__sbpUi.bindings()) await chrome.windows.remove(b.popupWindowId).catch(() => {});
     for (const id of extra) await chrome.windows.remove(id).catch(() => {});
@@ -44,7 +44,7 @@ const windowOfTab = (h, page) =>
   h.sw.evaluate(async (url) => (await chrome.tabs.query({})).find((t) => t.url === url)?.windowId ?? null, page.url());
 
 // 새 팝업 창 페이지를 기다리고, 그 창이 대화를 맡을 때까지(화면 상태를 받아 입력창이 보일 때까지) 기다린다.
-async function waitPopupPage(h, trigger) {
+export async function waitPopupPage(h, trigger) {
   const wait = h.ctx.waitForEvent("page", { predicate: (p) => p.url().includes(PANEL_PATH), timeout: 10_000 });
   await trigger();
   const popup = await wait;
@@ -60,7 +60,7 @@ async function waitPopupPage(h, trigger) {
 }
 
 // 패널(탭으로 연 패널 화면)의 ⧉로 지금 대화를 팝업 창으로 옮긴다.
-const moveToPopup = (h) => waitPopupPage(h, () => h.panel.click("button.open-window-btn"));
+export const moveToPopup = (h) => waitPopupPage(h, () => h.panel.click("button.open-window-btn"));
 
 // 새 일반 창(시험 페이지 하나 이상)을 만든다.
 async function newWindow(h, urls, focused = true) {

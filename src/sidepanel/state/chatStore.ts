@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type { DebugEvent, PageOfferData, ToolName } from "@/lib/messages";
 import type { LinkDraft } from "@/lib/savedPages";
+import { NO_FORWARD_TARGETS, type ForwardNote, type ForwardTargets } from "@/lib/forward";
 
 const DEBUG_BUFFER_MAX = 500;
 
@@ -30,13 +31,15 @@ export interface OfferCarry {
 }
 
 export type ChatMessage =
-  | { id: string; type: "user"; text: string }
+  // forward: 말풍선 전달(#353)의 진행·결과 표시. 화면에만 쓰고(모델·대화 기록으로 가지 않음) 화면을 옮기면 말풍선과 함께 간다.
+  | { id: string; type: "user"; text: string; forward?: ForwardNote }
   | {
       id: string;
       type: "assistant_text";
       text: string;
       thoughtText: string;
       streaming: boolean;
+      forward?: ForwardNote;
     }
   | {
       id: string;
@@ -125,6 +128,12 @@ interface ChatState {
   snapshot: () => ChatSnapshot;
   hydrate: (snap: ChatSnapshot) => void;
   setChoicePicked: (callId: string, ids: string[]) => void;
+  // 전달할 수 있는 연결의 표식(#353, 백그라운드가 보낸 값 그대로).
+  forwardTargets: ForwardTargets;
+  // 이 화면의 연결 표식(요청에 돌려준다).
+  forwardLink: string | null;
+  setForwardTargets: (targets: ForwardTargets, link: string | null) => void;
+  setForward: (id: string, note: ForwardNote) => void;
   // 화면에서 보낸 뒤 대화에 카드를 더할 응답을 기다리는 수(#349 — 이 페이지 기억 등. 기다리는 동안은 옮기지 않는다).
   localPending: number;
   // 음성 입력(녹음·받아쓰기) 중인지(#349 — 그동안은 옮기지 않는다).
@@ -196,6 +205,13 @@ let composerText = "";
 const offerCarry = new Map<string, OfferCarry>();
 
 export const useChatStore = create<ChatState>((set, get) => ({
+  forwardTargets: NO_FORWARD_TARGETS,
+  forwardLink: null,
+  setForwardTargets: (targets, link) => set({ forwardTargets: targets, forwardLink: link }),
+  setForward: (id, note) =>
+    set((s) => ({
+      messages: s.messages.map((m) => (m.id === id && (m.type === "user" || m.type === "assistant_text") ? { ...m, forward: note } : m)),
+    })),
   surfaceMode: "normal",
   inactiveReason: null,
   localPending: 0,
