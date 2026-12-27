@@ -45,13 +45,19 @@ function fakeSender(epoch = 1) {
 }
 
 function setup({ telegram = fakeSender(), kakao = fakeSender() } = {}) {
-  const env = { telegram, kakao, tokens: 0, notified: 0, logs: [], held: 0, maxHeld: 0, now: 1_000_000, timers: new Set() };
+  const env = { telegram, kakao, tokens: 0, notified: 0, logs: [], held: 0, maxHeld: 0, logFails: false, senderFails: false, now: 1_000_000, timers: new Set() };
   env.fw = createForwarder({
-    sender: (ch) => env[ch]?.sender ?? null,
+    sender: (ch) => {
+      if (env.senderFails) throw new Error("예상 못 한 오류");
+      return env[ch]?.sender ?? null;
+    },
     max: { telegram: 80, kakao: 10 },
     newToken: () => `표식${++env.tokens}`,
     onTargets: () => env.notified++,
-    log: (...a) => env.logs.push(a),
+    log: (...a) => {
+      env.logs.push(a);
+      if (env.logFails) throw new Error("로그 실패");
+    },
     now: () => env.now,
     later: (ms, fn) => {
       const t = { at: env.now + ms, ms, fn };
@@ -403,6 +409,39 @@ test("보내기 예외는 알 수 없음으로 안내하고, 다음에 다시 �
   assert.equal(env.held, 0);
   env.telegram.send = async () => ({ ok: true, parts: 1 });
   assert.equal((await env.fw.forward(env.req())).ok, true);
+});
+
+test("어떤 예외가 나도 답을 돌려주고, 보내는 중 표시와 워커 붙잡기를 푼다", async () => {
+  const boom = async () => {
+    throw new Error("비밀 원문");
+  };
+  const cases = [
+    ["준비가 던짐", (env) => { env.telegram.prepare = boom; }, forwardErrorText("telegram", "prepare_failed"), 0],
+    ["준비와 로그가 함께 던짐", (env) => { env.telegram.prepare = boom; env.logFails = true; }, forwardErrorText("telegram", "prepare_failed"), 0],
+    ["가림 실패의 로그가 던짐", (env) => { env.telegram.prepare = async () => ({ ok: false, why: "mask_failed" }); env.logFails = true; }, forwardErrorText("telegram", "mask_failed"), 0],
+    ["보내기와 로그가 함께 던짐", (env) => { env.telegram.send = boom; env.logFails = true; }, forwardUnknownText("telegram"), 1],
+    ["예상 못 한 곳에서 던짐(마지막 처리)", (env) => { env.senderFails = true; }, forwardUnknownText("telegram"), 0],
+    ["전송 성공 뒤 로그가 던짐", (env) => { env.logFails = true; }, null, 1],
+  ];
+  for (const [name, change, error, sent] of cases) {
+    const env = setup();
+    await env.fw.refresh();
+    const { prepare, send } = env.telegram;
+    const req = env.req();
+    change(env);
+    assert.deepEqual(await env.fw.forward(req), error === null ? { ok: true, data: { parts: 1 } } : { ok: false, error }, name);
+    assert.equal(env.telegram.sent.length, sent, `${name}: 자동으로 다시 보내지 않는다`);
+    assert.deepEqual([env.maxHeld, env.held], [1, 0], `${name}: 붙잡기를 푼다`);
+    Object.assign(env, { logFails: false, senderFails: false });
+    Object.assign(env.telegram, { prepare, send });
+    assert.equal((await env.fw.forward(req)).ok, true, `${name}: 같은 말풍선을 다시 보낼 수 있다`);
+    assert.equal(env.held, 0, name);
+  }
+  // 요청을 읽다가 던지면 매체를 모른다.
+  const env = setup();
+  const bad = { get channel() { throw new Error("읽기 실패"); } };
+  assert.deepEqual(await env.fw.forward(bad), { ok: false, error: FORWARD_REFUSED });
+  assert.equal(env.maxHeld, 0);
 });
 
 test("같은 말풍선은 매체와 관계없이 한 번에 하나, 다른 말풍선은 함께 보낸다", async () => {

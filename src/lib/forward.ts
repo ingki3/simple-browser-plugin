@@ -167,6 +167,7 @@ export interface Forwarder {
   targets(): ForwardTargets;
   // 연결을 다시 읽어 표식을 맞춘다(매체마다 따로 — 한 매체가 늦어도 다른 매체는 먼저 알린다). 같은 세대면 같은 표식을 두고, 세대가 바뀌면 새로 만들고, 보낼 수 없으면 지운다.
   refresh(): Promise<void>;
+  // 어떤 예외가 나도 거부하지 않고 결과를 돌려준다(패널이 답을 받지 못해 "보내는 중"에 머물지 않게).
   forward(raw: unknown): Promise<ForwardResponse>;
 }
 
@@ -221,10 +222,19 @@ export function createForwarder(deps: ForwarderDeps): Forwarder {
     await Promise.all(FORWARD_CHANNELS.map(refreshOne));
   };
 
+  // 로그가 던져도(로그 글을 가리다 실패 등) 결과는 바뀌지 않는다 — 보낸 것을 실패로 알리지 않는다.
+  const log: ForwarderDeps["log"] = (...a) => {
+    try {
+      deps.log(...a);
+    } catch {
+      // 다시 로그로 남기지 않는다(같은 까닭으로 또 던질 수 있다).
+    }
+  };
+
   async function run(req: ForwardRequest): Promise<ForwardResponse> {
     const { channel } = req;
     const fail = (why: ForwardWhy, sent = 0): ForwardResponse => {
-      deps.log(channel, why, sent);
+      log(channel, why, sent);
       // 저장소가 바뀌지 않은 만료(카카오 로그인 기한 지남)도 버튼에 반영되게 다시 읽는다.
       if (why === "needs_login" || why === "not_connected" || why === "connection_changed") void refreshOne(channel);
       return { ok: false, error: forwardErrorText(channel, why, sent) };
@@ -260,7 +270,7 @@ export function createForwarder(deps: ForwarderDeps): Forwarder {
     try {
       const r = await sender.send(p.prepared, new AbortController().signal);
       if (!r.ok) return fail(r.why, r.sent);
-      deps.log(channel, "ok", r.parts);
+      log(channel, "ok", r.parts);
       return { ok: true, data: { parts: r.parts } };
     } catch {
       return fail("uncertain");
@@ -271,16 +281,25 @@ export function createForwarder(deps: ForwarderDeps): Forwarder {
     targets: () => ({ telegram: marks.telegram?.token ?? null, kakao: marks.kakao?.token ?? null }),
     refresh,
     async forward(raw) {
-      const req = parseForwardRequest(raw);
-      if (!req) return { ok: false, error: FORWARD_REFUSED };
-      if (inFlight.has(req.messageId)) return { ok: false, error: forwardErrorText(req.channel, "busy") };
-      inFlight.add(req.messageId);
-      deps.hold();
+      let req: ForwardRequest | null = null;
       try {
-        return await run(req);
-      } finally {
-        inFlight.delete(req.messageId);
-        deps.release();
+        req = parseForwardRequest(raw);
+        if (!req) return { ok: false, error: FORWARD_REFUSED };
+        if (inFlight.has(req.messageId)) return { ok: false, error: forwardErrorText(req.channel, "busy") };
+        inFlight.add(req.messageId);
+        try {
+          deps.hold();
+          try {
+            return await run(req);
+          } finally {
+            deps.release();
+          }
+        } finally {
+          inFlight.delete(req.messageId);
+        }
+      } catch {
+        // 마지막 처리: 예상 못 한 예외. 다시 던질 수 있는 일(로그 등)은 하지 않는다.
+        return { ok: false, error: req ? forwardUnknownText(req.channel) : FORWARD_REFUSED };
       }
     },
   };

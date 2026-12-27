@@ -1107,8 +1107,9 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
     const linkToken = (msg as { link?: unknown }).link;
     const from = isPanelSender(sender, chrome.runtime.id, panelUrl()) && [...panelLinks].some((l) => l.ownsForward(linkToken, documentId));
     if (!from) {
-      debugLog("ui:refused", "forward_send · 이 화면에서는 전달할 수 없음", "warn");
+      // 답을 먼저 보낸다(로그가 던져도 답은 가게).
       sendResponse({ ok: false, error: FORWARD_REFUSED });
+      debugLog("ui:refused", "forward_send · 이 화면에서는 전달할 수 없음", "warn");
       return false;
     }
     void forwarder.forward(msg).then(sendResponse);

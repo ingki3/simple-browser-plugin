@@ -99,20 +99,35 @@ const inPopup = (which, fn) => async (h) => {
 };
 
 // Playwright가 잡지 않는 대상(실제 사이드 패널·다시 뜬 워커)에 브라우저 CDP로 붙는다. 돌려준 함수는 그 대상에서 식을 계산한다.
+// 대상이 사라져 답이 오지 않아도 기다림이 끝나게, 요청마다 제한 시간을 두고 세션이 분리되면 바로 실패로 끝낸다.
+const CDP_TIMEOUT_MS = 10_000;
 async function attach(browser, targetId) {
   const { sessionId } = await browser.send("Target.attachToTarget", { targetId, flatten: false });
   let seq = 0;
   const waiting = new Map();
+  let detached = false;
   browser.on("Target.receivedMessageFromTarget", (e) => {
     if (e.sessionId !== sessionId) return;
     const m = JSON.parse(e.message);
-    waiting.get(m.id)?.(m);
-    waiting.delete(m.id);
+    waiting.get(m.id)?.resolve(m);
+  });
+  browser.on("Target.detachedFromTarget", (e) => {
+    if (e.sessionId !== sessionId) return;
+    detached = true;
+    for (const w of waiting.values()) w.reject(new Error("CDP 세션이 분리됨"));
   });
   return async (expression) => {
+    if (detached) throw new Error("CDP 세션이 분리됨");
     const n = ++seq;
-    const done = new Promise((r) => waiting.set(n, r));
-    await browser.send("Target.sendMessageToTarget", { sessionId, message: JSON.stringify({ id: n, method: "Runtime.evaluate", params: { expression, awaitPromise: true, returnByValue: true, userGesture: true } }) });
+    let timer;
+    const done = new Promise((resolve, reject) => {
+      waiting.set(n, { resolve, reject });
+      timer = setTimeout(() => reject(new Error(`CDP 응답 없음(${CDP_TIMEOUT_MS}ms)`)), CDP_TIMEOUT_MS);
+      browser.send("Target.sendMessageToTarget", { sessionId, message: JSON.stringify({ id: n, method: "Runtime.evaluate", params: { expression, awaitPromise: true, returnByValue: true, userGesture: true } }) }).catch(reject);
+    }).finally(() => {
+      clearTimeout(timer);
+      waiting.delete(n);
+    });
     const m = await done;
     if (m.result?.exceptionDetails) throw new Error(`평가 실패: ${m.result.exceptionDetails.text}`);
     return m.result?.result?.value;
