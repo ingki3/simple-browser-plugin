@@ -15,3 +15,14 @@ export async function topDocumentId(tabId) {
   log(`topDocumentId(${tabId})`);
   return `doc-${tabId}`;
 }
+
+// 같은 대상 확인(#349): 실제처럼 오류 턴 탭·깨진 묶음·확장 페이지면 던지고, 아니면 그 탭을 돌려준다.
+export async function checkTargetTab(turnTab, tabId, known) {
+  log(`checkTargetTab(${tabId})`);
+  if ("error" in turnTab) throw new Error(turnTab.error);
+  if (turnTab.broken) throw new Error(turnTab.broken);
+  const tab = known ?? (await chrome.tabs.get(tabId));
+  if (/^chrome-extension:/i.test(tab.url ?? "") || /^chrome-extension:/i.test(tab.pendingUrl ?? "")) throw new Error("확장 페이지");
+  if (turnTab.boundWindowId !== undefined && tab.windowId !== undefined && tab.windowId !== turnTab.boundWindowId) throw new Error("묶음");
+  return tab;
+}

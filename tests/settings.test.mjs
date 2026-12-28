@@ -103,3 +103,12 @@ test("normalizeSettings: quickThinking은 true일 때만 켠다(#160)", () => {
   assert.equal(normalizeSettings({ quickThinking: "yes" }).quickThinking, false);
   assert.equal(normalizeSettings({ quickThinking: true }).quickThinking, true);
 });
+
+test("toolbarOpens(#349): 기본은 사이드 패널, 두 값만 받는다", () => {
+  assert.equal(DEFAULT_SETTINGS.toolbarOpens, "sidepanel");
+  assert.equal(normalizeSettings({}).toolbarOpens, "sidepanel");
+  assert.equal(normalizeSettings({ toolbarOpens: "popup" }).toolbarOpens, "popup");
+  for (const v of ["window", "", 1, null, "Popup"]) assert.equal(normalizeSettings({ toolbarOpens: v }).toolbarOpens, "sidepanel");
+  assert.equal(settingsForStorage({ ...DEFAULT_SETTINGS, toolbarOpens: "bad" }).toolbarOpens, "sidepanel");
+  assert.equal(settingsForStorage({ ...DEFAULT_SETTINGS, toolbarOpens: "popup" }).toolbarOpens, "popup");
+});

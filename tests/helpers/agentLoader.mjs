@@ -24,7 +24,9 @@ const WRAP = {
   "background/tools/handlers.ts": ["resolveTurnTab"],
   "background/repeatTasks.ts": ["registerRepeatTask"],
   // 도구 실행(#336): 멈춘 뒤에 끝난 실행의 결과 줄을 대역으로 본다.
-  "background/tools/dispatcher.ts": ["executeTool"],
+  "background/tools/dispatcher.ts": ["executeTool", "buildToolPreview"],
+  // 승인 판정의 대상 확인(#349): 확인 실패를 대역으로 만든다.
+  "background/agent/tabContext.ts": ["toolTabTarget"],
 };
 
 const hooks = `

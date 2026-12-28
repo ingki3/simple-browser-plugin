@@ -97,6 +97,15 @@ async function seed(h) {
 
 const base = { pages: PAGES, pages2: PAGES2 };
 
+// 둘째 패널을 따로 일반 창으로 옮긴다(#349 — 창 하나에 화면 하나: 같은 창의 둘째 패널은 대화를 맡지 않는다).
+async function ownWindow(h, page) {
+  await h.sw.evaluate(async (url) => {
+    const t = (await chrome.tabs.query({})).filter((x) => x.url === url).pop();
+    if (t?.id !== undefined) await chrome.windows.create({ tabId: t.id, focused: false });
+  }, page.url());
+  await page.locator("textarea.composer-input").waitFor({ timeout: 10_000 });
+}
+
 export default [
   {
     name: "1. 홈 → 도움말 → 공지 목록(묻기 방식에서 카드로 승인)으로 답을 마친 뒤 새 대화에서 홈을 관측하면 pathHints가 붙고 direct가 맞다. 중간 페이지에서는 남은 구간만",
@@ -315,6 +324,7 @@ export default [
       const steps = (s) => h.sw.evaluate((x) => globalThis.__steps.push(...x), s);
       try {
         await panel2.goto(`chrome-extension://${h.extId}/src/sidepanel/index.html`);
+        await ownWindow(h, panel2);
         await tab2.goto(h.base2 + "/");
         await h.tab.goto(h.base + "/");
         // 이어서(겹치지 않게): 패널 1은 탭 1(서버 1), 패널 2는 탭 2(서버 2).
@@ -530,6 +540,7 @@ export default [
       const panel2 = await h.ctx.newPage();
       try {
         await panel2.goto(`chrome-extension://${h.extId}/src/sidepanel/index.html`);
+        await ownWindow(h, panel2);
         await panel2.waitForTimeout(500);
         await h.tab.bringToFront();
         await newChat(h);

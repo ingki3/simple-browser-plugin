@@ -16,7 +16,7 @@ export default defineManifest({
   name: "간편 브라우저 도우미",
   short_name: "간편 도우미",
   description: "사이드 패널에서 말로 시키는 브라우저 도우미. 페이지 요약·번역, 입력칸 채우기, 클릭·이동, 파일 읽기와 저장을 대신합니다.",
-  version: "0.2.56",
+  version: "0.2.57",
   icons: {
     "16": "icons/icon-16.png",
     "32": "icons/icon-32.png",
@@ -61,6 +61,8 @@ export default defineManifest({
     "webRequest",
     // 실제 입력 클릭(0.2.0, 설정에서 켤 때만 사용). Chrome은 debugger를 선택 권한(optional_permissions)으로 둘 수 없다.
     "debugger",
+    // 도우미 팝업 창(#349)의 기억한 위치를 모니터 작업 영역 안으로 맞춘다(창 정보만 읽음, 설치 경고 없음).
+    "system.display",
     // Google 연동을 넣어 빌드했을 때만 identity.
     ...GOOGLE.permissions,
   ],

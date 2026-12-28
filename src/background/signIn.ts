@@ -10,7 +10,7 @@ import { keepassxcLogins, keepassxcTotp } from "./keepassxc";
 import { rememberSecrets } from "./loginSecrets";
 import { MIN_SECRET_LENGTH } from "@/lib/secretMask";
 import { waitForNavigationSettle } from "./navigation";
-import { recheckTabPopup, resolveTurnTab, topDocumentId, type TurnTab } from "./tools/handlers";
+import { assertBinding, recheckTabPopup, resolveTurnTab, topDocumentId, type TurnTab } from "./tools/handlers";
 import { sendTo } from "./trustedInput";
 
 interface SignInCall {
@@ -239,7 +239,9 @@ export async function runSignIn(token: string, uuid: string, turnTab: TurnTab, s
   const now = await topDocumentId(c.tabId);
   if (now === c.documentId && shape.step === "password" && shape.passwordId) {
     await new Promise((r) => setTimeout(r, 800));
-    const still = await sendTo<boolean>(c.tabId, c.documentId, { kind: "login_field_shown", id: shape.passwordId }, 3_000, "로그인 결과 확인").catch(
+    // 기다리는 사이 멈췄거나 묶음이 깨졌으면(#349 추가 결정 5) 페이지에 다시 묻지 않는다(결과는 화면을 관측해 확인하라고 안내).
+    const live = !signal?.aborted && (await assertBinding(turnTab, c.tabId).then(() => true, () => false)) && !signal?.aborted;
+    const still = live && await sendTo<boolean>(c.tabId, c.documentId, { kind: "login_field_shown", id: shape.passwordId }, 3_000, "로그인 결과 확인").catch(
       () => false,
     );
     if (still && (await topDocumentId(c.tabId)) === c.documentId) {

@@ -105,3 +105,61 @@ test("confirmRebases: 기록을 비운 뒤(새 pending·새 Map)에는 보냈던
   const dup = confirmRebases([a, a], new Map(), [a]);
   assert.deepEqual(dup, [a]);
 });
+
+test("withoutThinking: 팝업으로 옮길 때 앞 응답의 추론 블록을 모두 빼고 글·도구 호출·결과는 남긴다(#349)", async () => {
+  const { withoutThinking } = await import("../src/background/agent/history.ts");
+  const { anthropicMessages } = await import("../src/lib/providers/anthropic.ts");
+  const original = {
+    type: "anthropic.content",
+    content: [
+      { type: "thinking", thinking: "생각", signature: "sig1" },
+      { type: "redacted_thinking", data: "xx" },
+      { type: "thinking", thinking: "", signature: "sig-empty" },
+      { type: "text", text: "찾아볼게요" },
+      { type: "tool_use", id: "t1", name: "describe_page", input: {} },
+    ],
+  };
+  const onlyThinking = { type: "anthropic.content", content: [{ type: "thinking", thinking: "x", signature: "s" }] };
+  const h = [
+    user("q1"),
+    { role: "assistant", content: "찾아볼게요", tool_calls: [call("c1")], reasoning: "생각", reasoning_details: [original] },
+    tool("c1"),
+    { role: "assistant", content: "답", reasoning_details: [onlyThinking] },
+    // 원본 블록 없이 따로 실린 추론(Anthropic 내부 형식·OpenRouter reasoning.*), 그 밖의 항목은 남긴다.
+    {
+      role: "assistant",
+      content: "둘째 답",
+      reasoning: "r",
+      reasoning_details: [
+        { type: "anthropic.thinking", thinking: "a", signature: "s" },
+        { type: "anthropic.redacted_thinking", data: "d" },
+        { type: "reasoning.text", text: "t", signature: "s2" },
+        { type: "reasoning.encrypted", data: "e" },
+        { type: "reasoning.summary", summary: "u" },
+        { type: "other.keep", v: 1 },
+      ],
+    },
+    user("q2"),
+  ];
+  const before = JSON.stringify(h);
+  const out = withoutThinking(h);
+  assert.equal(JSON.stringify(h), before, "입력은 바꾸지 않는다");
+  assert.equal(out.length, h.length);
+  assert.deepEqual(out[1], {
+    role: "assistant",
+    content: "찾아볼게요",
+    tool_calls: [call("c1")],
+    reasoning_details: [{ type: "anthropic.content", content: [{ type: "text", text: "찾아볼게요" }, { type: "tool_use", id: "t1", name: "describe_page", input: {} }] }],
+  });
+  assert.deepEqual(out[3], { role: "assistant", content: "답" }, "추론만 있던 원본 항목은 버린다");
+  assert.deepEqual(out[4], { role: "assistant", content: "둘째 답", reasoning_details: [{ type: "other.keep", v: 1 }] });
+  assert.equal(out[2], h[2], "도구 결과는 그대로");
+  assert.equal(out[0], h[0]);
+  // Anthropic 요청으로 바꿔도 thinking·redacted_thinking 블록이 없고, tool_use·tool_result 짝은 그대로다.
+  const { messages } = anthropicMessages(out);
+  const types = messages.flatMap((m) => m.content.map((b) => b.type));
+  assert.ok(!types.includes("thinking") && !types.includes("redacted_thinking"), types.join(","));
+  assert.ok(types.includes("tool_use") && types.includes("tool_result"));
+  // 다시 불러도 같다(한 번 뺀 블록은 다시 들어가지 않음).
+  assert.deepEqual(withoutThinking(out), out);
+});

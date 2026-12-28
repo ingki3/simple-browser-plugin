@@ -57,6 +57,12 @@ export class ParkedConversations<T> {
     }
   }
 
+  // 보관한 것 중 조건에 맞는 것이 있는지(꺼내지 않음).
+  some(pred: (value: T) => boolean): boolean {
+    for (const hit of this.items.values()) if (pred(hit.value)) return true;
+    return false;
+  }
+
   clear(): void {
     const all = [...this.items.values()];
     this.items.clear();

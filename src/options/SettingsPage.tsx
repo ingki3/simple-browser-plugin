@@ -11,6 +11,7 @@ import { RunModeField } from "./fields/RunModeField";
 import { RememberPagesField } from "./fields/RememberPagesField";
 import { PageSuggestionsField } from "./fields/PageSuggestionsField";
 import { TrustedInputField } from "./fields/TrustedInputField";
+import { ToolbarOpensField } from "./fields/ToolbarOpensField";
 import { ManualSitesField } from "./fields/ManualSitesField";
 import { LoginSitesField } from "./fields/LoginSitesField";
 import { ShowThinkingField } from "./fields/ShowThinkingField";
@@ -737,6 +738,7 @@ export function SettingsPage() {
             <RunModeField mode={draft.runMode} onChange={(runMode) => update({ runMode })} />
             <QuickThinkingField enabled={draft.quickThinking} onToggle={(quickThinking) => update({ quickThinking })} />
             <TrustedInputField enabled={draft.trustedInput} onToggle={(trustedInput) => update({ trustedInput })} />
+            <ToolbarOpensField value={draft.toolbarOpens} onChange={(toolbarOpens) => update({ toolbarOpens })} />
             <VoiceInputField settings={draft} stored={settings} onPatch={update} />
             <h3 className="settings-sub">반복 작업</h3>
             <RepeatTasksField />

@@ -378,7 +378,8 @@ export interface PreparedOwnSend {
 
 export type OwnSendWhy = "not_connected" | "mask_failed" | "mask_changed" | "too_long" | "connection_changed" | "send_failed" | "aborted";
 
-function connected(s: OwnSendState): boolean {
+// 지금 이 연결로 보낼 수 있는지(토큰·채팅이 있고 받기가 멈추지 않음).
+export function connected(s: OwnSendState): boolean {
   return !!s.token && s.chatId !== null && s.status === "idle";
 }
 

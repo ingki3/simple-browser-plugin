@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { KO } from "../i18n/ko";
 import { toolLabel } from "@/lib/toolLabels";
-import type { ChatMessage } from "../state/chatStore";
+import { useChatStore, type ChatMessage } from "../state/chatStore";
 
 type Props = Extract<ChatMessage, { type: "tool_pending" }> & {
   onApprove: (
@@ -16,11 +16,18 @@ type Props = Extract<ChatMessage, { type: "tool_pending" }> & {
 };
 
 export function ToolPreviewCard(props: Props) {
-  const { callId, toolName, previewSummary, previewDetails, previewFullDetails, linkGrantOffer, chatGrantOffer, personalUrlOffer, loginSiteOffer, choices, choiceLimit, choiceDefaults, handoff, task, resolved, onApprove, onCancel } =
+  const { callId, toolName, previewSummary, previewDetails, previewFullDetails, linkGrantOffer, chatGrantOffer, personalUrlOffer, loginSiteOffer, choices, choiceLimit, choiceDefaults, choicePicked, handoff, task, resolved, onApprove, onCancel } =
     props;
   const disabled = resolved !== null;
   // 선택 카드(다른 탭·링크 고르기): choiceDefaults만 체크한 상태에서 시작하고, 고른 id만 승인으로 보낸다.
-  const [picked, setPicked] = useState<string[]>(() => (choiceDefaults ?? []).slice(0, choiceLimit ?? choiceDefaults?.length));
+  // 옮겨 받은 카드(#349)는 앞 화면에서 고른 것으로 시작한다(승인 때 백그라운드가 고정한 후보 안인지 다시 본다).
+  const [picked, setPickedLocal] = useState<string[]>(() => choicePicked ?? (choiceDefaults ?? []).slice(0, choiceLimit ?? choiceDefaults?.length));
+  const setPicked = (fn: (cur: string[]) => string[]) =>
+    setPickedLocal((cur) => {
+      const next = fn(cur);
+      useChatStore.getState().setChoicePicked(callId, next);
+      return next;
+    });
   const limit = choiceLimit ?? choices?.length ?? 0;
   // 전체 보기(#132): 요약을 자른 카드에서 모든 칸·값을 펼친다. 표시만 바꾼다(승인·실행과 무관).
   const [full, setFull] = useState(false);
@@ -30,7 +37,7 @@ export function ToolPreviewCard(props: Props) {
   if (task) return <TaskCard {...props} task={task} />;
 
   return (
-    <div className={`tool-card tool-pending${disabled ? " resolved" : ""}`}>
+    <div className={`tool-card tool-pending${disabled ? " resolved" : ""}`} data-call-id={callId}>
       <div className="tool-card-header">
         <span className="tool-card-title">{handoff ? KO.handoffTitle : KO.toolConfirmTitle}</span>
         <span className="tool-card-badge" title={toolName}>{toolLabel(toolName)}</span>

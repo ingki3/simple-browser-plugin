@@ -13,7 +13,7 @@ import { debugLog } from "../debug";
 import { registerRepeatTask } from "../repeatTasks";
 import { makeOfferResult, OFFER_REFUSAL_TEXT } from "../savedPagesStore";
 import { getSettings } from "../storage";
-import { recheckTabPopup, resolveTurnTab, topDocumentId, type TurnTab } from "../tools/handlers";
+import { assertBinding, recheckTabPopup, resolveTurnTab, topDocumentId, type TurnTab } from "../tools/handlers";
 import { tabLoaded } from "./tabContext";
 import { logToolFail, type ToolCallContext } from "./toolCall";
 
@@ -134,7 +134,9 @@ export async function rememberPage(call: ToolCallContext, deps: SpecialToolDeps)
     return true;
   }
   if (deps.isStale(turn)) return false;
-  const res = await makeOfferResult(tabId, null, { query: deps.turnRequest(), answer: "" }, expectDoc, expectUrl).catch(() => ({ reason: "tab_gone" as const }));
+  // 화면 글자를 보내기 직전마다 턴이 살아 있고 묶음이 그대로인지 본다(#349 추가 결정 5).
+  const stillBound = () => assertBinding(turnTab, tabId).then(() => !deps.isStale(turn), () => false);
+  const res = await makeOfferResult(tabId, null, { query: deps.turnRequest(), answer: "" }, expectDoc, expectUrl, stillBound).catch(() => ({ reason: "tab_gone" as const }));
   if (deps.isStale(turn)) return false;
   if ("reason" in res) {
     const msg = OFFER_REFUSAL_TEXT[res.reason];

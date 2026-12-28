@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { makeTemplate, MAX_PURPOSE, MAX_SLOT_KEY, normalizeSlotKey, templateText, type ParamChoice } from "@/lib/savedPages";
-import type { ChatMessage } from "../state/chatStore";
+import { useChatStore, type ChatMessage } from "../state/chatStore";
+import { requestDraft as askDraft } from "../draftChannel";
 import { useSettings } from "../hooks/useSettings";
 
 type Props = Extract<ChatMessage, { type: "page_offer" }>;
@@ -20,12 +21,15 @@ type Mode = ParamChoice["mode"];
 // 카드를 열면 모델에 초안(이름·용도·값마다 고정·자리·빼기·비워도 되는 자리)을 한 번 자동으로 묻고(이 턴의 요청·답·페이지
 // 글자를 함께 보낸다 — 사용자 결정으로 #129의 "누를 때만"을 바꿈), 사용자가 고쳐 저장한다. 주소에 결제·개인정보 단서가 보이면
 // 초안을 묻지 않고, 저장할 때 한 번 더 확인한다. 페이지 기억하기가 꺼져 있으면 묻지도 저장하지도 않는다.
-export function PageOfferCard({ offer, startOpen, autoDraft = true, initialDraft }: Props) {
+export function PageOfferCard({ id, offer, startOpen, autoDraft = true, initialDraft, carriedDraft, carriedTouched, initialSaved }: Props) {
   const [open, setOpen] = useState(!!startOpen);
   // 방문 기록 추천(#175) 카드는 추천을 초기값으로 쓰고 초안을 묻지 않는다.
-  const init = initialDraft && initialDraft.choices.length === offer.params.length ? initialDraft : null;
-  const [name, setName] = useState(initialDraft?.name || offer.title);
-  const [purpose, setPurpose] = useState(initialDraft?.purpose ?? "");
+  // 옮겨 받은 카드(#349)는 앞 화면에서 고친 값으로 시작한다(방문 기록 추천과 달리 "다시 채우기"는 그대로 보인다).
+  const start = carriedDraft ?? initialDraft;
+  const init = start && start.choices.length === offer.params.length ? start : null;
+  // 옮겨 받은 값은 비운 이름도 그대로 둔다(방문 기록 추천은 이름이 비면 페이지 제목).
+  const [name, setName] = useState(carriedDraft ? carriedDraft.name : initialDraft?.name || offer.title);
+  const [purpose, setPurpose] = useState(start?.purpose ?? "");
   const [modes, setModes] = useState<Mode[]>(() => (init ? init.choices.map((c) => c.mode) : offer.params.map(() => "keep")));
   const [slots, setSlots] = useState<string[]>(() => (init ? init.choices.map((c) => (c.mode === "slot" ? c.slot : "")) : offer.params.map(() => "")));
   const [hints, setHints] = useState<Record<string, string>>(() => ({ ...(init?.hints ?? {}) }));
@@ -37,14 +41,21 @@ export function PageOfferCard({ offer, startOpen, autoDraft = true, initialDraft
   const { settings, loaded } = useSettings();
   const enabled = !loaded || settings.rememberPages;
   const [confirmed, setConfirmed] = useState(false);
-  const [state, setState] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [state, setState] = useState<"idle" | "saving" | "saved" | "error">(initialSaved ? "saved" : "idle");
   const [error, setError] = useState("");
   const [evicted, setEvicted] = useState<string | null>(null);
   // 저장할 때 지워질 링크가 카드를 띄울 때와 달라졌으면 백그라운드가 알려 준 새 예고. 그때의 템플릿(preview)에만 쓰고,
   // 템플릿을 고치면 카드를 띄울 때의 예고로 돌아간다(백그라운드가 저장할 때 다시 확인한다).
   const [evictOverride, setEvictOverride] = useState<{ preview: string; value: { id: string; name: string } | null } | null>(null);
   // 초안을 기다리는 사이 사용자가 고친 칸은 늦게 온 초안으로 덮지 않는다. 카드를 닫았다 다시 열면 이전 요청의 응답은 버린다.
-  const touched = useRef({ name: false, purpose: false, params: false, hints: new Set<string>(), optional: false });
+  // 옮겨 받은 카드(#349)는 앞 화면에서 고친 칸 표시를 이어 받는다("다시 채우기"가 고친 값을 덮지 않게).
+  const touched = useRef({
+    name: !!carriedTouched?.name,
+    purpose: !!carriedTouched?.purpose,
+    params: !!carriedTouched?.params,
+    hints: new Set<string>(Array.isArray(carriedTouched?.hints) ? carriedTouched.hints.filter((k) => typeof k === "string") : []),
+    optional: !!carriedTouched?.optional,
+  });
   const draftSeq = useRef(0);
   // 자동 초안은 카드마다 한 번만(닫았다 다시 열어도 다시 묻지 않는다 — 진행 중이면 그 응답을 그대로 반영).
   const autoTried = useRef(false);
@@ -79,14 +90,16 @@ export function PageOfferCard({ offer, startOpen, autoDraft = true, initialDraft
     // 결제·개인정보 단서가 보이는 주소는 초안을 묻지 않는다(경로·제목·본문으로도 값이 샐 수 있어 사용자가 직접 정한다).
     // 페이지 기억하기가 꺼져 있으면 묻지 않는다(백그라운드도 다시 확인한다).
     if (offer.warning || !enabled) return;
+    // 대화를 맡지 않는 화면(#349 — 옮기는 중·옮긴 뒤)에서는 초안을 묻지 않는다(페이지 글자를 모델에 보내지 않게).
+    if (useChatStore.getState().surfaceMode !== "normal") return;
     const seq = ++draftSeq.current;
     setDrafting(true);
     setDraftFailed(false);
+    // 초안을 받는 동안은 팝업 창으로 옮기지 않는다(#349 — 응답이 옛 화면에만 닿아 잃지 않게).
+    useChatStore.getState().bumpLocalPending(1);
     try {
-      const res = (await chrome.runtime.sendMessage({ kind: "saved_link_draft", offerId: offer.offerId })) as
-        | { ok: boolean; data?: Draft | null }
-        | undefined;
-      const d = res?.ok ? res.data : null;
+      // 대화를 맡은 연결로만 묻는다(#349 — 다른 화면이 맡거나 연결이 끊기면 null).
+      const d = (await askDraft(offer.offerId)) as Draft | null;
       if (d && seq === draftSeq.current) {
         const t = touched.current;
         if (!t.name) setName(d.name || offer.title);
@@ -109,20 +122,40 @@ export function PageOfferCard({ offer, startOpen, autoDraft = true, initialDraft
       // 초안 없이 직접 정한다.
       if (seq === draftSeq.current) setDraftFailed(true);
     } finally {
+      useChatStore.getState().bumpLocalPending(-1);
       if (seq === draftSeq.current) setDrafting(false);
     }
   };
+  // 카드의 지금 상태를 대화 상태에 적어 둔다(#349 — 팝업 창으로 옮기면 같은 상태로 다시 보인다).
+  useEffect(() => {
+    const t = touched.current;
+    useChatStore.getState().setOfferCarry(id, {
+      open,
+      draft: { name, purpose, choices, hints, optional: [...optional], overflow },
+      saved: state === "saved",
+      drafted: (autoTried.current || draftSeq.current > 0) && !drafting,
+      // 받는 중이었으면 새 화면은 자동으로 다시 묻지 않는다(받던 응답은 옛 화면에만 닿는다 — "다시 채우기"로 고른다).
+      drafting,
+      touched: { name: t.name, purpose: t.purpose, params: t.params, hints: [...t.hints], optional: t.optional },
+    });
+    // choices는 modes·slots에서 만든다.
+  }, [id, open, name, purpose, modes, slots, hints, optional, overflow, state, drafting]);
   // 닫아도 진행 중인 초안은 버리지 않는다(다시 열면 반영돼 있다).
   const close = () => setOpen(false);
+  const surfaceMode = useChatStore((s) => s.surfaceMode);
   useEffect(() => {
     // autoDraft가 false면(외부 본문 보호 중 remember_page) 자동으로 묻지 않는다 — "다시 채우기"를 누를 때만.
     if (!open || !autoDraft || initialDraft || autoTried.current || offer.warning || !loaded || !settings.rememberPages) return;
+    if (useChatStore.getState().surfaceMode !== "normal") return;
     autoTried.current = true;
     void requestDraft();
-  }, [open, loaded, settings.rememberPages]);
+    // 화면이 대화를 다시 맡으면(옮기기가 되돌아옴·팝업이 연결을 마침, #349) 다시 본다.
+  }, [open, loaded, settings.rememberPages, surfaceMode]);
 
   const save = async () => {
     setState("saving");
+    // 저장 응답을 기다리는 동안은 팝업 창으로 옮기지 않는다(#349 — 응답이 옛 화면에만 닿아 저장 결과를 잃지 않게).
+    useChatStore.getState().bumpLocalPending(1);
     try {
       const res = (await chrome.runtime.sendMessage({
         kind: "save_page",
@@ -156,6 +189,8 @@ export function PageOfferCard({ offer, startOpen, autoDraft = true, initialDraft
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setState("error");
+    } finally {
+      useChatStore.getState().bumpLocalPending(-1);
     }
   };
 

@@ -32,7 +32,7 @@ main 대상 PR(릴리스)은 여기에 "확장 하네스"와 "릴리스 출처 �
 1. `dev`에서 feature branch를 만들어 작업한다(`git checkout -b <브랜치> origin/dev`). 시작하기 전에 코드 그래프로 관련 코드를 찾는다(위 "코드 그래프").
 2. 변경 후 `npm test`, `npm run typecheck`, `npm run build`를 통과시킨다.
 3. 커밋한다. 리뷰는 커밋된 상태만 대상으로 한다.
-4. **`codex-reviewer` 에이전트로 리뷰를 받는다.** (Codex CLI, gpt-6.2-astra)
+4. **`codex-reviewer` 에이전트로 리뷰를 받는다.** (Codex CLI, gpt-6.3-astra)
    - CHANGES_REQUESTED면 P0/P1을 고치고 커밋한 뒤 다시 리뷰한다. PASS까지 반복한다.
    - P2/P3 권고는 반영하거나, 반영하지 않으면 PR 본문에 이유를 적는다.
    - 리뷰 후 커밋을 추가하면 그 커밋은 다시 리뷰해야 한다.
@@ -61,7 +61,7 @@ main 대상 PR(릴리스)은 여기에 "확장 하네스"와 "릴리스 출처 �
 
 리뷰를 직접 돌리려면: `.claude/scripts/codex-review.sh [base]` (기본 dev).
 모델·추론 강도·시간 제한은 `CODEX_REVIEW_MODEL`, `CODEX_REVIEW_EFFORT`, `CODEX_REVIEW_TIMEOUT`
-환경변수로 바꿀 수 있다(기본 gpt-6.2-astra, high, 540초).
+환경변수로 바꿀 수 있다(기본 gpt-6.3-astra, high, 540초).
 `CODEX_REVIEW_SPEC=<파일>`(또는 `--spec <파일>` 인자, 리뷰어 에이전트는 허용 목록에 맞는 인자를 쓴다)을 주면 그 파일(이슈의
 `확정 사항`)을 프롬프트에 넣고, 확정 사항 밖의 범위 확장 제안은 `[범위 밖]`으로 표시해 판정에서 뺀다(정확성·보안·회귀 결함은
 원래 심각도). 파일은 저장소 밖(scratchpad 등)에 둔다. 경로가 비었거나 못 읽거나 내용이 비어 있으면 종료 코드 3으로 멈춘다.

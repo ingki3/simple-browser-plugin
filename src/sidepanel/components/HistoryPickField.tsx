@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { PageOfferData } from "@/lib/messages";
 import type { LinkDraft } from "@/lib/savedPages";
 import { useChatStore } from "../state/chatStore";
+import { surfaceInfo } from "../surface";
 
 interface SnapshotItem {
   i: number;
@@ -117,7 +118,8 @@ export function HistoryPickField({ onOpened }: Props) {
     if (!alive.current) return;
     let windowId: number | undefined;
     try {
-      windowId = (await chrome.windows.getCurrent()).id;
+      // 팝업 창이면 묶인 브라우저 창(#349).
+      windowId = surfaceInfo().browserWindowId ?? (await chrome.windows.getCurrent()).id;
     } catch {
       windowId = undefined;
     }
